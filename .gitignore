@@ -1,0 +1,16 @@
+node_modules/
+web/app/node_modules/
+web/dist/
+/state/
+/library/
+personal/
+jira_config.json
+.venv/
+.env
+*.env
+!.env.example
+__pycache__/
+*.py[cod]
+
+.flowestra/
+.claude/settings.local.json

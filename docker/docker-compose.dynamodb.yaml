@@ -1,0 +1,27 @@
+# DynamoDB Local — AWS's official local emulator, same wire API/SDK as real AWS DynamoDB.
+# Standalone on purpose (like docker/minio/docker-compose.minio.yaml): useful regardless
+# of whether the meta-skills web UI itself runs via systemd (host-native) or the container path
+# in docker-compose.yaml, so it isn't bundled into either.
+#
+# Usage: ./metaskills.sh db:up   (see metaskills.sh for db:down / db:setup / db:status)
+#
+# -inMemory: no persistent volume — DynamoDB Local's on-disk mode has had real data-corruption
+# reports across restarts for a dev/local tool like this; in-memory is simpler and the data
+# here is disposable capture-session history, not something to preserve across a container
+# restart. If you want persistence, drop -inMemory and add a named volume for -dbPath instead.
+services:
+  dynamodb-local:
+    image: docker.io/amazon/dynamodb-local:latest
+    container_name: metaskills-dynamodb-local
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    ports:
+      - "127.0.0.1:${DYNAMODB_PORT:-8000}:8000"
+    restart: unless-stopped
+    # No in-container healthcheck: this image is minimal enough that it has no shell at all
+    # (confirmed — not even `which`), so a CMD-SHELL check can't run. `./metaskills.sh db:status`
+    # verifies from the HOST side instead (a real DynamoDB request against the mapped port).
+    networks:
+      - metaskills-db
+
+networks:
+  metaskills-db: {}

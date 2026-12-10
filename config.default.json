@@ -1,0 +1,223 @@
+{
+  "capture": {
+    "_autoInstallNote": "Capture is the foundation the pipeline sits on — no hooks means no sessions, so nothing can ever be clustered or authored. The command center installs them on start. Set false to manage them by hand; an explicit ms:capture:uninstall is also remembered and not undone on the next start.",
+    "autoInstall": true,
+    "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Skill|mcp__.*",
+    "hookTimeoutSeconds": 5,
+    "idleSweepMinutes": 30,
+    "retention": {
+      "maxFinalizedSessions": 2000,
+      "maxDroppedLogEntries": 5000
+    }
+  },
+  "redaction": {
+    "sensitivePathsFile": ".ai-shared/context/sensitive-paths.yaml",
+    "failClosed": true
+  },
+  "egress": {
+    "diffMode": "full",
+    "includeDiffBodies": true
+  },
+  "clustering": {
+    "authoring": {
+      "minOccurrences": 3,
+      "windowDays": 30
+    },
+    "heal": {
+      "minFailures": 2,
+      "windowDays": 30
+    },
+    "motif": {
+      "minSupport": 2,
+      "preferredSupport": 3,
+      "similarityThreshold": 0.27,
+      "idleGapMinutes": 20,
+      "minWindowRuns": 6,
+      "maxWindowRuns": 20,
+      "unattendedAuthoring": false,
+      "autoDraft": {
+        "minSupport": 3,
+        "minDistinctDays": 2,
+        "requireIdentityMatch": true,
+        "minScore": null,
+        "repoAllowlist": [],
+        "_capsNote": "null = no cap. Duplicates are stopped by the novelty check, not by a count. Set a number to cap drafts per day or pause while that many await review.",
+        "maxAutoDraftsPerDay": null,
+        "pauseAtQueueDepth": null,
+        "_repoAllowlistNote": "Product repos (by folder name) the unattended path may draft skills about. Empty = none, so auto-draft creates nothing until you list your repos."
+      }
+    },
+    "preAuthor": {
+      "minSupport": 2,
+      "minDistinctDays": 2,
+      "minPromptCohesion": 0.1,
+      "minPromptOverlap": 0.3,
+      "hardBlockDaysAtSupport": 3,
+      "refuseHarnessSelfWork": true,
+      "blobStrategy": "containment",
+      "rejectionMemory": {
+        "_note": "What a rejected draft does to later drafts (lib/rejections.mjs). Only the reasons duplicate / not-worth-a-skill / unsafe block, only near-copies (overlap >= threshold, or the same cluster), only for `days`, and never once the work has recurred in reopenMultiplier x the sessions it had when rejected. `blocking: false` is REPORT-ONLY: the cluster job logs and audits `would refuse` and refuses nothing — turn it on after reading what it would have refused. Even on, it blocks only the unattended job; drafting from the Clusters tab gets a warning. The steer-don't-stop reasons (too narrow, bad framing, wrong content, other) never block: they go into the next similar draft's prompt at overlap >= feedbackThreshold.",
+        "blocking": false,
+        "days": 90,
+        "threshold": 0.6,
+        "feedbackThreshold": 0.35,
+        "reopenMultiplier": 2
+      }
+    },
+    "similarity": {
+      "_note": "Facet weights for similarity() in lib/cluster-intent.mjs — the function that decides whether two procedure windows are the same procedure. Read per-key via facetWeights(config); anything omitted falls back to the stated default in FACET_WEIGHTS, and an unknown key is ignored. STATED, not fitted: declared before any human label existed so that bench/calibrate-motifs.mjs measures them rather than measuring how well they were fitted to it. Sums to 1.00, but the sum is not load-bearing — similarity() renormalises over whatever facets are present on both sides.",
+      "weights": {
+        "filesWritten": 0.24,
+        "area": 0.18,
+        "summary": 0.15,
+        "sink": 0.11,
+        "filesRead": 0.09,
+        "words": 0.08,
+        "shape": 0.07,
+        "surface": 0.05,
+        "repos": 0.03
+      }
+    }
+  },
+  "canary": {
+    "_note": "Thresholds for the canary-monitor job's post-merge scoring (lib/canary.mjs). A merged skill with fewer than minSamples post-merge invocations is reported insufficient_data, never ok or regressed.",
+    "minSamples": 3,
+    "failureRateThreshold": 0.5
+  },
+  "authoring": {
+    "_providerNote": "claude-code (default) = the local Claude Code CLI, the same path bench/ uses: no token, no output cap, real reported cost. kiro-cli = the local Kiro CLI: a DIFFERENT model family, which is what lets a skill be evaluated by a family other than the one that authored it. Reports credits, not tokens or dollars, so its spend shows as unpriced. Model and effort are set per harness under authoring.byHarness.",
+    "provider": "claude-code",
+    "_attemptsNote": "Limits on AUTHORING only (lib/author.mjs): maxAttempts = draft-and-check rounds in one run, each one model call (~$0.50, ~1 min); maxCallsPerCandidate = authoring calls on one candidate over its life. Authoring runs once per candidate (the scheduled author job picks up `clustered` candidates only), so in practice the cap is maxAttempts. Nothing in review reads either limit: the Auto-fix button, the Author-with-an-agent chat, file edits and Re-check are user actions and are deliberately uncapped, so a draft in review can never be stuck by a limit.",
+    "maxAttempts": 3,
+    "maxCallsPerCandidate": 6,
+    "monthlyTokenBudget": 0,
+    "_ratesNote": "USD per 1M tokens, a FALLBACK only: claude-code reports the real measured cost of every call, and these rows (Anthropic published rates) are used only when a call reports no cost. kiro-cli bills credits, which are never converted to dollars. A model with no row reports unknown cost, never 0.",
+    "rates": {
+      "claude-fable-5": {
+        "inputPer1M": 10.0,
+        "outputPer1M": 50.0
+      },
+      "claude-opus-5": {
+        "inputPer1M": 5.0,
+        "outputPer1M": 25.0
+      },
+      "claude-sonnet-5": {
+        "inputPer1M": 2.0,
+        "outputPer1M": 10.0
+      },
+      "claude-haiku-4-5": {
+        "inputPer1M": 1.0,
+        "outputPer1M": 5.0
+      },
+      "claude-opus-4-8": {
+        "inputPer1M": 5.0,
+        "outputPer1M": 25.0
+      },
+      "claude-sonnet-4-6": {
+        "inputPer1M": 3.0,
+        "outputPer1M": 15.0
+      }
+    },
+    "requestTimeoutSeconds": 120,
+    "repoAccess": true
+  },
+  "gates": {
+    "passingScore": 85,
+    "_duplicateOverlapNote": "Flags a draft that describes the same thing as an existing skill or another pending draft. Calibrated on the live corpus: real new skills score <=0.085 against their nearest neighbour, the highest legitimate pair is 0.426, a verbatim duplicate is 1.000 — so 0.6 sits in a wide empty band. blocking=false because a PARAPHRASED duplicate is untested; it reports only until that has a measurement.",
+    "duplicateOverlap": {
+      "threshold": 0.6,
+      "blocking": false
+    }
+  },
+  "storage": {
+    "_backendNote": "sqlite (default) = state/metaskills.db via node:sqlite — no daemon, no dependency, indexed. On first use it imports any existing JSON session files automatically and leaves them in place, so switching back to `local` loses nothing. local = one JSON file per session, the pre-2026-08 default. dynamodb = remote, needs the AWS SDK. `npm run ms:db:migrate` imports and verifies by hand. See docs/specs/metaskills-data-model.md.",
+    "backend": "sqlite",
+    "dynamodb": {
+      "tableName": "metaskills-sessions",
+      "region": "local",
+      "endpoint": "http://127.0.0.1:8000"
+    }
+  },
+  "budgets": {
+    "_note": "One monthly budget per harness, in the unit it bills in: Claude Code in dollars, Kiro in credits. 0 means no budget.",
+    "claude-code": {
+      "monthlyUsd": 0
+    },
+    "kiro-cli": {
+      "monthlyCredits": 0
+    }
+  },
+  "scheduler": {
+    "tickIntervalSeconds": 60,
+    "jobs": {
+      "capture-ingest": {
+        "enabled": true,
+        "cron": "0 */4 * * *"
+      },
+      "cluster": {
+        "enabled": false,
+        "cron": "0 * * * *"
+      },
+      "author": {
+        "enabled": false,
+        "cron": "0 */6 * * *"
+      },
+      "gate": {
+        "enabled": false,
+        "cron": "*/10 * * * *"
+      },
+      "library-eval": {
+        "enabled": false,
+        "cron": "0 7 * * *"
+      },
+      "canary-monitor": {
+        "enabled": false,
+        "cron": "0 8 * * *"
+      },
+      "tier3-watch": {
+        "enabled": false,
+        "cron": "0 3 * * *"
+      },
+      "install-update": {
+        "enabled": true,
+        "cron": "*/10 * * * *"
+      }
+    }
+  },
+  "logging": {
+    "_note": "The APPLICATION log (state/app.jsonl) — program events, not pipeline events. The pipeline keeps its own domain logs (audit, runs, llm-usage, skill-evals, library-evals, dropped). level: debug|info|warn|error|silent; METASKILLS_LOG_LEVEL overrides it. console mirrors to stdout/stderr so journalctl keeps working.",
+    "level": "info",
+    "maxBytes": 5242880,
+    "keep": 3,
+    "console": true
+  },
+  "web": {
+    "port": 8095,
+    "bindHost": "127.0.0.1",
+    "_displayTimeZoneNote": "IANA zone (e.g. America/Chicago) every date in the hub is shown in. Empty = the viewing browser's own zone. Stored times are always UTC.",
+    "displayTimeZone": ""
+  },
+  "delivery": {
+    "_openPrNote": "openPrOnApprove: when true, approving a skill pushes its branch and opens the pull request in one step. When false, approve pushes the branch and the PR waits for the Open PR button.",
+    "openPrOnApprove": false,
+    "_ticketPrefixNote": "Optional ticket key (e.g. PROJ-00000) that leads every commit message and PR title the approve action writes. Empty = no prefix.",
+    "ticketPrefix": ""
+  },
+  "evaluation": {
+    "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). It must be a different model family from the agent it grades; the default is an OpenAI model reached through the local Kiro CLI, which needs no token.",
+    "judge": {
+      "provider": "kiro-cli",
+      "model": "gpt-5.6-luna"
+    },
+    "schedule": {
+      "_note": "tier3-watch: agent runs per calendar month it may queue. 0 = off. Counted in runs, not dollars, so the cap is the same on every harness.",
+      "monthlyInvocations": 0,
+      "runsPerCondition": 3,
+      "maxEntriesPerRun": 2,
+      "kinds": [
+        "contract",
+        "regression"
+      ]
+    }
+  }
+}

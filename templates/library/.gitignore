@@ -1,0 +1,3 @@
+.ai-shared/personal/
+.ai-shared/generated/*
+!.ai-shared/generated/.gitkeep

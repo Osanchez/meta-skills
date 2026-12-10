@@ -1,0 +1,18 @@
+{
+  "clusters": {
+    "domains": [],
+    "floor": 0
+  },
+  "repos": {
+    "groups": {}
+  },
+  "worktypes": {
+    "groups": {}
+  },
+  "languages": {
+    "groups": {}
+  },
+  "components": {
+    "groups": {}
+  }
+}

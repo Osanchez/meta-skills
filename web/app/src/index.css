@@ -1,0 +1,324 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Theme tokens: dark default, light override ─────────────────────────── */
+:root, :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #050507;
+  --panel: rgba(22,24,30,0.72);
+  /* OPAQUE surface for overlays. The glass panel is translucent by design, which is right for a
+     card sitting on the page and wrong for a modal — the content behind it shows through and the
+     dialog reads as part of the page underneath. */
+  --panel-solid: #16181e;
+  --panel-hover: rgba(32,35,43,0.85);
+  /* SURFACE STEPS. A card sits on the page; anything boxed INSIDE a card is a well — recessed,
+     darker than the card — and an accordion's header is a head — raised, lighter than both. Three
+     tints that are never the same twice in a stack, which is what stopped the Tests tab reading as
+     hairline boxes inside hairline boxes inside a hairline box. */
+  --well: rgba(0,0,0,0.34);
+  /* Heads carry the accent hue, faintly, so a title bar is never confusable with a well — the
+     grey-on-grey version measured as "one more box". Cool, not loud: 5 of them stack. */
+  --head: rgba(88,166,255,0.15);
+  --head-hover: rgba(88,166,255,0.22);
+  --border: rgba(255,255,255,0.09);
+  --border-strong: rgba(255,255,255,0.18);
+  --text: #e9edf3;
+  --muted: #8b95a3;
+  --accent: #58a6ff;
+  --accent-soft: rgba(88,166,255,0.16);
+  /* HSL TRIPLETS (no hsl() wrapper) for the cron builder's arbitrary utilities, which compose
+     them as hsl(var(--selected)). Dark values. */
+  --selected: 212 100% 67%;
+  --selected-foreground: 240 20% 3%;
+  --pressed: 212 100% 60%;
+  --pressed-foreground: 240 20% 3%;
+  --disabled: 220 8% 20%;
+  --disabled-foreground: 215 10% 58%;
+  --processing: 215 20% 26%;
+  --processing-foreground: 216 24% 93%;
+  --focused: 212 100% 67%;
+  --focused-foreground: 240 20% 3%;
+  --success-soft: rgba(63,185,80,0.16);
+  --warn-soft: rgba(214,161,54,0.16);
+  --error-soft: rgba(248,81,73,0.16);
+  --success: #3fb950;
+  --warn: #d6a136;
+  --error: #f85149;
+  /* Categorical series slots for data viz (Atlas bubbles). Validated palette, dark steps:
+     all-pairs CVD dE >= 9.4, normal-vision dE >= 20.9, >= 3:1 on the panel surface. Fixed
+     order, never cycled; past three series, fold — never generate a fourth hue. */
+  --viz-1: #3987e5;
+  --viz-2: #d95926;
+  --viz-3: #199e70;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f7;
+  --panel: rgba(255,255,255,0.82);
+  --panel-solid: #ffffff;
+  --panel-hover: rgba(255,255,255,0.96);
+  /* Light steps of the same idea: the card is white, a well is a soft grey inset, a head is a
+     firmer grey band so a section title bar never matches the body under it. */
+  --well: rgba(9,12,20,0.045);
+  --head: rgba(9,105,218,0.075);
+  --head-hover: rgba(9,105,218,0.12);
+  --border: rgba(9,12,20,0.08);
+  --border-strong: rgba(9,12,20,0.16);
+  --text: #14161c;
+  --muted: #5b6472;
+  --accent: #0969da;
+  --accent-soft: rgba(9,105,218,0.14);
+  /* Light-theme triplets for the same widget. */
+  --selected: 212 89% 45%;
+  --selected-foreground: 0 0% 100%;
+  --pressed: 212 89% 38%;
+  --pressed-foreground: 0 0% 100%;
+  --disabled: 220 14% 90%;
+  --disabled-foreground: 217 11% 40%;
+  --processing: 215 20% 80%;
+  --processing-foreground: 222 24% 12%;
+  --focused: 212 89% 45%;
+  --focused-foreground: 0 0% 100%;
+  --success-soft: rgba(26,127,55,0.14);
+  --warn-soft: rgba(154,103,0,0.14);
+  --error-soft: rgba(207,34,46,0.14);
+  --success: #1a7f37;
+  --warn: #9a6700;
+  --error: #cf222e;
+  /* Light steps of the same three hues. The aqua sits at 2.8:1 on white — the relief rule
+     applies, and the Atlas satisfies it with direct labels plus the cluster list. */
+  --viz-1: #2a78d6;
+  --viz-2: #eb6834;
+  --viz-3: #1baf7a;
+}
+
+/* Inter, self-hosted from the variable-font files under ./assets/fonts/inter, so this app needs no
+   request to fonts.googleapis.com at all.
+
+   Why the change: the previous faces (Plus Jakarta Sans + Space Grotesk) are geometric display
+   fonts whose digits blur into letters in exactly the strings this app is made of — "23/100",
+   "rev 2", "8/14". Inter is drawn for UI text with disambiguated digits. */
+@font-face {
+  font-family: 'Inter';
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: normal;
+  font-named-instance: 'Regular';
+  src: url('./assets/fonts/inter/Inter-roman.var.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Inter';
+  font-weight: 100 900;
+  font-display: swap;
+  font-style: italic;
+  font-named-instance: 'Italic';
+  src: url('./assets/fonts/inter/Inter-italic.var.woff2') format('woff2');
+}
+
+@layer base {
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: theme('fontFamily.sans');
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+  /* Fixed radial mesh — glowing orbs behind everything, painted once. */
+  body::before {
+    content: "";
+    position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background:
+      radial-gradient(50rem 40rem at 12% -10%, rgba(88,166,255,0.14), transparent 60%),
+      radial-gradient(45rem 35rem at 100% 0%, rgba(63,185,80,0.10), transparent 55%),
+      radial-gradient(60rem 50rem at 50% 120%, rgba(180,120,255,0.10), transparent 60%);
+  }
+  :root[data-theme="light"] body::before { opacity: 0.6; }
+  * { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+  *::-webkit-scrollbar { width: 10px; height: 10px; }
+  *::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+}
+
+@layer components {
+  /* Double-bezel glass card: outer hairline, inner concentric bezel, inset highlight. */
+  .card {
+    @apply relative rounded-xl2 border border-hair bg-panel p-6 shadow-glass transition-all duration-300 ease-spring;
+    backdrop-filter: blur(20px) saturate(1.3);
+  }
+  .card::after {
+    content: ""; position: absolute; inset: 5px; border-radius: 13px;
+    border: 1px solid rgba(255,255,255,0.05); pointer-events: none;
+  }
+  :root[data-theme="light"] .card::after { border-color: rgba(9,12,20,0.03); }
+  .card-hover:hover { @apply -translate-y-0.5 shadow-glass-hover border-hair-strong; }
+
+  /* A widget body that scrolls needs a gutter between its content and the scrollbar.
+     Without it a full-width element — the progress bars in Work types and Feature areas are the
+     obvious case — ends flush against the thumb, and the bar reads as running INTO the scrollbar
+     rather than ending. `scrollbar-gutter: stable` reserves the track whether or not it is
+     currently scrolling, so a widget does not shift its content sideways the moment one more row
+     pushes it over the edge. The padding is on the scroll container, not on the rows, so it
+     applies once per body instead of being repeated by every caller. */
+  .widget-scroll { padding-right: 0.625rem; scrollbar-gutter: stable; }
+  /* The heading of a card whose body scrolls. The body is inset by the gutter plus the reserved
+     scrollbar track, so without a matching inset the title row runs 20px wider than every row
+     under it and the card's right edge reads as ragged — the "30d" in Feature areas sat further
+     right than the counts it labels. Same number in both places, defined once. */
+  .widget-head { padding-right: calc(0.625rem + 10px); }
+
+  /* Scrollable, but without drawing a bar. Used by the top nav, which must be able to overflow
+     horizontally on a narrow window without a scrollbar appearing under the tabs — the content is
+     reachable by swipe/shift-wheel, and a permanent 8px bar across the header is worse than the
+     overflow it advertises. Not a general-purpose class: hiding a scrollbar on a region whose
+     overflow is not otherwise obvious hides the fact that there is more to see. */
+  .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+
+  .eyebrow { @apply font-display uppercase tracking-[0.18em] text-[10px] font-semibold text-muted; }
+
+  /* ── Surface hierarchy inside a card ──
+     .well     a recessed box INSIDE a card (score parts, calibration detail, a run's tally). Never
+               nested in another well: a box inside a well goes back to a plain hairline.
+     .section  an accordion: a strong outline so its edge is findable, a raised HEAD that is
+               visibly a title bar, and a body that stays at card level so the wells inside it
+               read as recessed rather than as one more box of the same tint. */
+  .well { @apply rounded-lg border border-hair bg-well p-2.5; }
+  .section { @apply overflow-hidden rounded-lg border border-hair-strong; }
+  .section-head { @apply bg-head border-b border-hair-strong; }
+  /* A folded section is only its head, so the head's bottom border would draw a second line
+     under the outer border; drop it while closed. */
+  .section-head-closed { @apply border-b-0; }
+  .section-head-btn { @apply transition-colors hover:bg-head-hover; }
+  .section-body { @apply p-3; }
+
+  .btn {
+    @apply inline-flex items-center gap-2 rounded-pill border border-hair bg-panel px-4 py-2 text-xs font-medium text-ink
+           transition-all duration-300 ease-spring hover:bg-panel-hover hover:border-hair-strong active:scale-[0.97]
+           disabled:opacity-40 disabled:pointer-events-none;
+  }
+  .btn-primary { @apply border-transparent bg-accent text-[#08131f] font-semibold hover:brightness-110; box-shadow: 0 8px 24px -8px var(--accent); }
+  .btn-lg { @apply px-6 py-3 text-sm; }
+  /* The one "let the machine do it" action. Gradient + glow so it reads as a wizard, not a form button. */
+  .btn-magic {
+    @apply border-transparent font-semibold text-white hover:brightness-110;
+    background-image: linear-gradient(135deg, #8b5cf6, #d946ef 55%, #f59e0b);
+    box-shadow: 0 8px 24px -8px #d946ef;
+  }
+  .btn-danger { @apply border-bad-soft text-bad hover:border-bad hover:bg-bad-soft; }
+  /* Install / uninstall: the two actions that change what a harness can load, coloured by direction. */
+  .btn-install { @apply border-transparent bg-ok text-accent-foreground font-semibold hover:brightness-110; }
+  .btn-uninstall { @apply border-transparent bg-bad text-accent-foreground font-semibold hover:brightness-110; }
+
+  .pill { @apply inline-flex items-center rounded-pill px-3 py-1 text-[10px] font-medium; }
+  /* Rectangular, not a pill. A 999px radius reads as a search box, and it is actively wrong on a
+     multi-line textarea — the code editor rendered with rounded ends. Every input in the app goes
+     through this one class, so the shape is defined once here rather than per call site. */
+  .field {
+    @apply w-full rounded-lg border border-hair bg-bg px-3 py-2 text-sm text-ink outline-none
+           transition-all duration-300 ease-spring focus:border-accent;
+  }
+  .field:focus { box-shadow: 0 0 0 4px var(--accent-soft); }
+}
+
+/* ── Dashboard widget board ───────────────────────────────────────────────────
+ *
+ * react-grid-layout ships a stylesheet whose resize handle is a base64 PNG arrow and whose drag
+ * placeholder is a flat red block. Both are wrong here on purpose rather than by neglect: the app
+ * is a glass design system with its own tokens, and an imported stylesheet that hardcodes colors
+ * cannot follow the light/dark switch. Only the layout-critical rules are taken from RGL (absolute
+ * positioning, the transform transition, the placeholder element existing at all); every visual
+ * decision is redrawn here against the same variables the rest of the app uses.
+ */
+.react-grid-layout { position: relative; transition: height 200ms ease; }
+.react-grid-item {
+  position: absolute;
+  box-sizing: border-box;
+  transition: transform 200ms ease, width 200ms ease, height 200ms ease;
+}
+/* While dragging, drop the transition — otherwise the widget lags the cursor by 200ms. */
+.react-grid-item.react-draggable-dragging { transition: none; z-index: 30; will-change: transform; }
+.react-grid-item.react-grid-placeholder {
+  background: var(--accent-soft);
+  border: 1px dashed var(--accent);
+  border-radius: 16px;
+  opacity: 0.7;
+  z-index: 2;
+  transition-duration: 120ms;
+  user-select: none;
+}
+.react-grid-item > .react-resizable-handle { position: absolute; width: 20px; height: 20px; }
+.react-grid-item > .react-resizable-handle.react-resizable-handle-se {
+  bottom: 0; right: 0; cursor: se-resize;
+}
+/* The handle is drawn, not imaged: two short strokes in the corner, in the theme's own colors. */
+.react-grid-item > .react-resizable-handle::after {
+  content: "";
+  position: absolute;
+  right: 6px; bottom: 6px;
+  width: 8px; height: 8px;
+  border-right: 2px solid var(--border-strong);
+  border-bottom: 2px solid var(--border-strong);
+  border-bottom-right-radius: 2px;
+}
+.react-grid-item > .react-resizable-handle:hover::after { border-color: var(--accent); }
+
+/* Handles exist only in edit mode — a resize grip on every card is noise on a page for reading. */
+.dashboard-grid:not(.is-editing) > .react-grid-item > .react-resizable-handle { display: none; }
+.dashboard-grid.is-editing > .react-grid-item:not(.react-grid-placeholder) { cursor: grab; }
+.dashboard-grid.is-editing > .react-grid-item.react-draggable-dragging { cursor: grabbing; }
+/* A hairline while arranging, so the target cell of a drag is legible against the page. */
+.dashboard-grid.is-editing > .react-grid-item:not(.react-grid-placeholder) > * {
+  outline: 1px dashed var(--accent);
+  outline-offset: 3px;
+  border-radius: 16px;
+  opacity: 0.92;
+}
+.dashboard-grid.is-editing > .react-grid-item:hover > * { opacity: 1; }
+/* The resize grip is always visible while arranging — a grip you have to hover to find is a grip
+   nobody finds. */
+.dashboard-grid.is-editing > .react-grid-item > .react-resizable-handle::after {
+  border-color: var(--accent);
+}
+/* Every widget fills the cell the user sized. Without this a short card floats in a tall slot and
+   the board reads as broken rather than as roomy. */
+.react-grid-item > .card,
+.react-grid-item > div > .card { height: 100%; }
+
+/* DataTable cells and headers WRAP instead of clipping. Columns have fixed widths, so a long value
+   (a path, a skill name, a timestamp) must break onto the next line rather than be cut off at the
+   column edge or spill into the next column. Cell renderers across the app use `truncate` and
+   `whitespace-nowrap` for other contexts; inside a table both are overridden here, in one place,
+   so no renderer has to know it is in a table. Two classes beat the one-class utilities. */
+.dt-cell,
+.dt-cell * {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+/* `truncate` inside a table means "short preview": it wraps within the column instead of running
+   past it, and stops at two lines with an ellipsis. The full text stays in the cell's tooltip, the
+   same place it was when this was a one-line cut. Without the clamp a long description turns one
+   row into a page. */
+.dt-cell .truncate {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+}
+.dt-cell .whitespace-nowrap {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+/* A row of chips or pills wraps to the next line instead of running past the column. */
+.dt-cell .flex:not(.flex-col) { flex-wrap: wrap; }
+.dt-cell .inline-flex { max-width: 100%; }
+.dt-cell .flex > *,
+.dt-cell .inline-flex > * { min-width: 0; }
+/* Code-like values keep their spacing but still break long tokens. */
+.dt-cell code,
+.dt-cell .font-mono { white-space: pre-wrap; }

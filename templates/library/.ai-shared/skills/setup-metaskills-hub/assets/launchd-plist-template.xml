@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.metaskills.hub</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>NODE_BIN</string>
+    <string>METASKILLS_HOME/cli.mjs</string>
+    <string>serve</string>
+  </array>
+  <key>WorkingDirectory</key><string>METASKILLS_HOME</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>METASKILLS_PORT</key><string>8095</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/metaskills-hub.out.log</string>
+  <key>StandardErrorPath</key><string>/tmp/metaskills-hub.err.log</string>
+</dict>
+</plist>

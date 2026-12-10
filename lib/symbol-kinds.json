@@ -1,0 +1,143 @@
+{
+  "_doc": [
+    "THE SYMBOL KIND LIBRARY — rules as DATA, deliberately, so it can grow without a code change.",
+    "",
+    "What it answers: not WHICH function was edited, but WHAT KIND OF THING it was. Measured on the",
+    "live corpus, 87% of symbol NAMES appear exactly once, so a facet keyed on the name matches",
+    "nothing — the same fragmentation the tool-set key and the file-keyed verification sink both hit.",
+    "A kind is low-cardinality by construction, which is the point: two windows that both subclass",
+    "Migration are doing the same work in different apps, and `filesWritten` sees nothing there.",
+    "",
+    "HOW THIS GROWS — the two axes, and the mechanism for each:",
+    "",
+    "  HORIZONTAL (more of the codebase covered). Every edit that matches no rule is COUNTED, and",
+    "  bucketed by language and by repo, by `npm run ms:symbols`. Coverage is reported per language",
+    "  so a gap is a number rather than a feeling — 'go: 6% classified' is a work item; a single",
+    "  overall figure hides it. Never silently 'unknown'.",
+    "",
+    "  VERTICAL (more kinds within covered languages). The same command MINES the unclassified",
+    "  residue: it groups leftover edits by shared declaration tokens and prints the recurring ones",
+    "  as CANDIDATE kinds with their support count. Adding one is an entry in this file plus a",
+    "  fixture — no code. That is the whole reason this is JSON and not a switch statement.",
+    "",
+    "THE BAR A NEW KIND MUST CLEAR, and why each half exists:",
+    "  - support >= 3 distinct sessions. Below that it is one person's afternoon, not a procedure.",
+    "  - NOT boilerplate: a kind matching more than ~35% of classified edits carries no information,",
+    "    the way `devtools-tooling` sat on 38% of windows and made the `area` facet ANTI-predictive",
+    "    at AUC 0.354. `ms:symbols` flags it rather than leaving it to be noticed.",
+    "  - NOT a singleton: a kind matching one edit is the name problem wearing a new label.",
+    "  - Lands ADVISORY first. This repo's standing rule is that a check proves it discriminates",
+    "    against the live corpus before it is allowed to block anything.",
+    "",
+    "MATCHERS, evaluated against one captured edit. A rule fires when ANY of its clauses matches;",
+    "the FIRST rule to fire wins, so order is precedence — specific before general.",
+    "  parent   — regex on a base class / embedded type from the declaration",
+    "  name     — regex on the declared symbol name",
+    "  path     — regex on the file path",
+    "  body     — regex on the edited text",
+    "All are optional; a rule with several clauses fires on any one of them."
+  ],
+  "version": 1,
+  "kinds": [
+    {
+      "id": "django-migration",
+      "label": "Django migration",
+      "lang": "python",
+      "parent": "^Migration$",
+      "path": "/migrations/[^/]*\\.py$",
+      "why": "Measured: `Migration` was one of only three base classes the corpus carried, at 6 edits. Writing a migration is a procedure, and two of them in different apps share no file path."
+    },
+    {
+      "id": "test-case",
+      "label": "Test case",
+      "lang": "python",
+      "parent": "(AppTests|TestCase|SimpleTestCase|TransactionTestCase)$",
+      "name": "^[Tt]est",
+      "path": "(^|/)tests?/|_test\\.py$|test_[^/]*\\.py$",
+      "why": "`AppTests` was the single most common base class in the corpus (12 edits). 'Added a test' is the most transferable procedure there is."
+    },
+    {
+      "id": "test-case-js",
+      "label": "Test case (JS/TS)",
+      "lang": "javascript",
+      "body": "^\\s*(?:test|it|describe)\\s*\\(",
+      "path": "\\.(test|spec)\\.[jt]sx?$|\\.test\\.mjs$",
+      "why": "node:test and vitest both declare with bare calls rather than a class, so inheritance never sees them."
+    },
+    {
+      "id": "test-case-go",
+      "label": "Test case (Go)",
+      "lang": "go",
+      "name": "^Test[A-Z]",
+      "path": "_test\\.go$",
+      "why": "Go's convention IS the signal — a `TestX` function in a `_test.go` file needs no base class."
+    },
+    {
+      "id": "error-type",
+      "label": "Error type",
+      "lang": "any",
+      "parent": "(^|\\.)(Error|Exception)$",
+      "why": "`Error` appeared 7 times. Defining a failure mode is a distinct kind of work from using one."
+    },
+    {
+      "id": "django-model",
+      "label": "Django model",
+      "lang": "python",
+      "parent": "(models\\.Model|^Model$)",
+      "body": "^\\s*class\\s+\\w+\\(.*models\\.Model",
+      "why": "A schema change is the procedure most likely to need a migration and a test beside it."
+    },
+    {
+      "id": "drf-serializer",
+      "label": "Serializer",
+      "lang": "python",
+      "parent": "Serializer$",
+      "name": "Serializer$",
+      "why": "UNVALIDATED on this corpus — no serializer edit was captured. Kept as a stated hypothesis so its absence shows up as 0 in the coverage report rather than as a gap nobody looked for."
+    },
+    {
+      "id": "drf-view",
+      "label": "API view / viewset",
+      "lang": "python",
+      "parent": "(APIView|ViewSet|GenericAPIView)$",
+      "name": "(View|ViewSet)$",
+      "why": "UNVALIDATED on this corpus — same reasoning as drf-serializer."
+    },
+    {
+      "id": "vue-component",
+      "label": "Vue component",
+      "lang": "vue",
+      "path": "\\.vue$",
+      "why": "web-app's frontend, and the one gate-passing cluster in the corpus was a frontend verification procedure."
+    },
+    {
+      "id": "react-component",
+      "label": "React component",
+      "lang": "javascript",
+      "path": "\\.jsx$|/components/|/views/",
+      "body": "^\\s*(?:export default )?function [A-Z]",
+      "why": "Capitalised function in a component directory. Deliberately narrow: a capitalised function anywhere would swallow half the corpus."
+    },
+    {
+      "id": "go-struct",
+      "label": "Go struct",
+      "lang": "go",
+      "body": "^\\s*type\\s+[A-Za-z_]\\w*\\s+struct\\b",
+      "why": "The Go equivalent of a model — a shape definition rather than behaviour."
+    },
+    {
+      "id": "config-or-data",
+      "label": "Config / data file",
+      "lang": "any",
+      "path": "\\.(json|ya?ml|toml|ini|conf)$",
+      "why": "Not a symbol at all, and that is the point: a config edit must not fall into `unclassified` and inflate the horizontal gap it is not evidence of."
+    },
+    {
+      "id": "docs",
+      "label": "Documentation",
+      "lang": "any",
+      "path": "\\.(md|mdx|rst|txt)$",
+      "why": "Same reasoning as config-or-data. A prose edit is real work and is not a symbol."
+    }
+  ]
+}

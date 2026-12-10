@@ -1,0 +1,3 @@
+# Keep LF on every platform: the parsers and shell scripts expect it.
+* text=auto eol=lf
+*.woff2 binary

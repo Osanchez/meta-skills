@@ -1,0 +1,27 @@
+schemaVersion: 1
+
+source:
+  root: .ai-shared
+  skills: .ai-shared/skills
+
+generated:
+  root: .ai-shared/generated
+
+skills:
+  loader: openskills
+  validation:
+    repositoryRules: true
+
+# Skills reach a harness through the hub's Install button, not by copying into every repo.
+distribution:
+  repoProjection:
+    skills: false
+    workflows: false
+
+providers:
+  claude:
+    enabled: true
+  cursor:
+    enabled: true
+  kiro:
+    enabled: true

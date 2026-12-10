@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "purpose": "Reviewed classification of every canonical skill by evaluation TYPE, so the harness stops treating every skill like a document generator. This is the catalog the priority rule reads: next skills to contract = most used, status=draft, type=action|plan, mutation known.",
+    "model": "TWO AXES. (1) PROCESS \u2014 every skill has an eval-contract.md grading the trajectory it ran: the right commands/file-writes, in order, with the right safety gates. This is what `type` below selects and what is being tuned now. (2) EFFECTIVENESS \u2014 whether the produced artifact is any GOOD (the spec reads well, the view returns the right rows). That is a separate VALIDATION file, tests/<name>.example.md \u2014 a known-good example output the result is checked against (bench/lib/score.mjs) \u2014 a different axis we are NOT tuning now. It is not a test. A file-making skill has BOTH.",
+    "types": {
+      "action": "does something \u2014 runs commands, or WRITES files (the write path `write <path>` is the trajectory). Graded by the contract: tool-commands/file-writes in order + forbidden/refusal gates.",
+      "preference": "shapes HOW work is done via standing conventions (always X, never Y) or a fixed output format. Graded by a format contract (must_mention) \u2014 no command trajectory.",
+      "plan": "proposes, routes, or diagnoses but does NOT apply \u2014 a router or triage skill. Graded by trigger + correct route (openskills read <target>) + must-NOT-mutate.",
+      "artifact": "RETIRED as a catalog type \u2014 a file-maker is now `action` (its write trajectory) plus a tests/<name>.example.md VALIDATION file (a known-good example output the file's content is checked against). There is no `artifact` type or `skillType` field any more."
+    },
+    "mutation": "true when executing the skill changes external or system state (containers, DBs, remote services, Jira/GitHub). Governs which eval modes are even allowed: a mutating skill with no sandbox may only be plan/trajectory-evaluated, never applied for real in CI.",
+    "testable": "false marks a pure reference/recall skill with no artifact, action, or trajectory to score. Left untested by design; not a gap.",
+    "status": "NOT stored here \u2014 status (draft|pinned|parked) and usage live in state/skill-usage.json. Every skill starts draft. Nothing is pinned automatically.",
+    "classifiedAt": "2026-09-22",
+    "note": "Classification only \u2014 no SKILL.md was rewritten to produce this. type/mutation are categorisation from each skill's own description; expected COMMANDS for a trajectory test are NEVER taken from here, only from a real transcript."
+  },
+  "skills": {
+    "setup-metaskills-hub": {
+      "type": "action",
+      "mutation": true,
+      "testable": true
+    },
+    "write-skill-contract": {
+      "type": "action",
+      "mutation": false,
+      "testable": true,
+      "note": "authors an eval-contract.md for another skill: ms:skill:trace -> scaffold -> fill from real commands -> ms:contract calibrate"
+    },
+    "write-regression-probe": {
+      "type": "action",
+      "mutation": false,
+      "testable": true,
+      "note": "dual: eval-contract grades the probe-write trajectory (shared pool, not a product test); a .example.md diff grades the probe content (effectiveness)"
+    },
+    "skill-upgrade-assistant": {
+      "type": "action",
+      "mutation": false,
+      "testable": true,
+      "note": "runs skills:judge and edits SKILL.md files \u2014 graded by an eval-contract (no separate .example.md)"
+    }
+  }
+}

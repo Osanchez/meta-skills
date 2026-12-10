@@ -1,0 +1,7 @@
+# Strings that must never appear in a skill. The forbidden-strings gate refuses a draft that
+# contains any of them. Use it for retired names, internal hostnames, or anything else your
+# library must not publish.
+#
+# strings:
+#   - old-tool-name        # why it is banned
+strings: []

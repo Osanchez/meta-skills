@@ -1,0 +1,46 @@
+schemaVersion: 1
+
+deny:
+  # Secret and credential files
+  - "**/.env"
+  - "**/.env.*"
+  - "**/secrets/**"
+  - "**/credentials/**"
+  - "**/*.pem"
+  - "**/*.key"
+  - "**/*.p12"
+  - "**/*.pfx"
+  - "**/.cursor/personal/**"
+  - "**/jira_config.json"
+  - "**/personal/**"
+
+  # Build artifacts and generated binaries
+  - "**/node_modules/**"
+  - "**/__pycache__/**"
+  - "**/*.pyc"
+  - "**/dist/**"
+  - "**/build/**"
+  - "**/.venv/**"
+
+  # Large data files
+  - "**/*.tar.gz"
+  - "**/*.zip"
+  - "**/*.sql.gz"
+  - "**/*.dump"
+  - "**/*.log"
+
+  # Database files
+  - "**/*.sqlite"
+  - "**/*.db"
+
+  # IDE and OS artifacts
+  - "**/.git/**"
+  - "**/.DS_Store"
+  - "**/Thumbs.db"
+
+warn:
+  # Files that may contain sensitive data
+  - "**/config.json"
+  - "**/settings.json"
+  - "**/*.cfg"
+  - "**/*.ini"

@@ -1,0 +1,407 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import { authorCandidate, parseAuthorResponse } from '../lib/author.mjs';
+import { buildAuthorMessages } from '../lib/prompt.mjs';
+import { createCandidate, getCandidate } from '../lib/candidates.mjs';
+
+/** A cleared pre-author gate result. Authoring refuses to make the paid model call without one —
+ *  see lib/pre-author-gates.mjs — so every fixture that expects to reach the model carries it. */
+const CLEARED = { pass: true, blocking: [], warnings: [], checks: [], support: 3, daySupport: 2 };
+import { candidatePath, stagingSkillDir } from '../lib/paths.mjs';
+import { randomHex } from './corpus.mjs';
+
+/** Authoring no longer touches git at all — branch creation moved behind approval. Kept as an
+ *  accepted-and-ignored option so existing callers passing it do not break. */
+const noopPush = async (id, { candidate }) => candidate;
+
+function testConfig(overrides = {}) {
+  return {
+    authoring: { enabled: true, maxAttempts: 3, maxCallsPerCandidate: 6, ...overrides },
+  };
+}
+
+function fakeChatResponse(content) {
+  return { choices: [{ message: { content } }], usage: { total_tokens: 10 } };
+}
+
+function goodFiles(skillName) {
+  return [{
+    path: 'SKILL.md',
+    content: `---
+name: ${skillName}
+description: |
+  A thorough description well past one hundred characters so the length check clears easily.
+  Use when the user asks for X. Triggers on Y. Do NOT use for Z — hand off to that skill.
+license: Apache-2.0
+compatibility: Designed for Claude Code and Agent Skills-compatible coding agents.
+metadata:
+  skillport:
+    category: engineering
+    tags:
+      - engineering
+      - testing
+    lastReviewed: "2026-08-18"
+---
+## Procedure
+1. Do it.
+## Constraints
+- NEVER skip it.
+## Output
+Returns a summary.
+`,
+  }];
+}
+
+function cleanup(candidate) {
+  rmSync(candidatePath(candidate.id), { force: true });
+  rmSync(stagingSkillDir(candidate.id, candidate.skillName), { recursive: true, force: true });
+}
+
+
+test('authorCandidate: a first-try passing draft reaches awaiting_review in one attempt', async (t) => {
+  const skillName = `ms-test-firsttry-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  let calls = 0;
+  const chatCompletion = async () => { calls += 1; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  const runGates = async () => ({ overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
+
+  const result = await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [] });
+  assert.equal(result.status, 'awaiting_review');
+  assert.equal(result.attempts, 1);
+  assert.equal(calls, 1);
+});
+
+test('authorCandidate: a failing draft retries with feedback, then passes on attempt 2', async (t) => {
+  const skillName = `ms-test-retry-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  const seenMessageCounts = [];
+  const chatCompletion = async ({ messages }) => {
+    seenMessageCounts.push(messages.length);
+    return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' }));
+  };
+  let gateCalls = 0;
+  const runGates = async () => {
+    gateCalls += 1;
+    return gateCalls === 1
+      ? { overallPass: false, structureScore: 60, passingScore: 85, rows: [{ id: 'structure.trigger.negative', label: 'x', pass: false }] }
+      : { overallPass: true, structureScore: 90, passingScore: 85, rows: [] };
+  };
+
+  const result = await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [] });
+  assert.equal(result.status, 'awaiting_review');
+  assert.equal(result.attempts, 2);
+  assert.equal(gateCalls, 2);
+  assert.ok(seenMessageCounts[1] > seenMessageCounts[0], 'the second call must carry the retry feedback (more messages)');
+});
+
+test('authorCandidate: exhausting maxAttempts with a persistently failing gate lands on failed', async (t) => {
+  const skillName = `ms-test-exhausted-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  const chatCompletion = async () => fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' }));
+  const runGates = async () => ({ overallPass: false, structureScore: 40, passingScore: 85, rows: [{ id: 'x', label: 'x', pass: false }] });
+
+  const result = await authorCandidate(candidate.id, { config: testConfig({ maxAttempts: 2 }), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [] });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.attempts, 2);
+  assert.equal(getCandidate(candidate.id).status, 'failed');
+});
+
+test('authorCandidate on a heal cluster reads the LIVE skill before revising', async (t) => {
+  const skillName = 'write-skill-contract'; // a real, existing shipped skill — read-only reference
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'heal' });
+  t.after(() => cleanup(candidate));
+  assert.equal(candidate.kind, 'bug_fixed');
+
+  let capturedMessages = null;
+  const chatCompletion = async ({ messages }) => { capturedMessages = messages; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  const runGates = async () => ({ overallPass: true, structureScore: 90, passingScore: 85, rows: [] });
+
+  await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [] });
+  assert.match(capturedMessages[1].content, /Write a skill's eval-contract/, 'the live skill content must be in the prompt');
+});
+
+test('parseAuthorResponse rejects malformed JSON and a missing files array', () => {
+  assert.throws(() => parseAuthorResponse('not json'));
+  assert.throws(() => parseAuthorResponse(JSON.stringify({ rationale: 'x' })));
+  assert.throws(() => parseAuthorResponse(JSON.stringify({ files: [] })));
+});
+
+test('parseAuthorResponse tolerates a markdown code fence around the JSON', () => {
+  // Observed from anthropic-claude-4-6-sonnet even WITH response_format: json_object — the reply
+  // began "```json\n{" and JSON.parse rejected it before the content was ever examined.
+  const payload = { files: [{ path: 'SKILL.md', content: 'body' }], rationale: 'r' };
+  const fenced = '```json\n' + JSON.stringify(payload) + '\n```';
+  const bare = '```\n' + JSON.stringify(payload) + '\n```';
+
+  assert.deepEqual(parseAuthorResponse(fenced).files, payload.files);
+  assert.deepEqual(parseAuthorResponse(bare).files, payload.files);
+  assert.deepEqual(parseAuthorResponse(JSON.stringify(payload)).files, payload.files, 'unfenced still works');
+});
+
+test('a failing model call marks the candidate failed instead of leaving it stuck in authoring', async (t) => {
+  // Regression: an egress block (or any throw) escaped with the candidate still `authoring`, so it
+  // sat in that state forever with no recorded reason.
+  const skillName = `stuck-probe-${randomHex(4)}`;
+  const candidate = createCandidate({
+    skillName, clusterId: `c-${randomHex(4)}`, clusterKind: 'authoring', sourceSessionIds: [], sourceDocs: [], preAuthor: CLEARED,
+  });
+  t.after(() => {
+    rmSync(candidatePath(candidate.id), { force: true });
+    rmSync(stagingSkillDir(candidate.id, skillName), { recursive: true, force: true });
+  });
+
+  const chatCompletion = async () => { throw new Error('egress blocked: entropy-near-keyword:1'); };
+  await assert.rejects(
+    () => authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates: async () => ({}), sessions: [] }),
+    /egress blocked/,
+  );
+
+  const after = getCandidate(candidate.id);
+  assert.equal(after.status, 'failed', 'not left in "authoring"');
+  assert.match(after.failureReason, /egress blocked/, 'and the reason is recorded');
+});
+
+test('a truncated response fails with the real cause, not a JSON parse error', async (t) => {
+  const skillName = `trunc-probe-${randomHex(4)}`;
+  const candidate = createCandidate({
+    skillName, clusterId: `c-${randomHex(4)}`, clusterKind: 'authoring', sourceSessionIds: [], sourceDocs: [], preAuthor: CLEARED,
+  });
+  t.after(() => {
+    rmSync(candidatePath(candidate.id), { force: true });
+    rmSync(stagingSkillDir(candidate.id, skillName), { recursive: true, force: true });
+  });
+
+  // A response cut off mid-JSON: exactly what the 2048-token cap produces.
+  const chatCompletion = async () => ({
+    choices: [{ finish_reason: 'length', message: { content: '```json\n{"files":[{"path":"SKI' } }],
+    usage: { completion_tokens: 2048 },
+  });
+
+  await assert.rejects(
+    () => authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates: async () => ({}), sessions: [] }),
+    (err) => /truncated/.test(err.message) && /2048/.test(err.message) && !/not valid JSON/.test(err.message),
+    'the error must name truncation and the cap, not blame the JSON',
+  );
+  assert.equal(getCandidate(candidate.id).status, 'failed');
+});
+
+test('parseAuthorResponse extracts JSON from a <think> block, the shape reasoning_effort produces', () => {
+  // Enabling reasoning_effort is what lifts the gateway's 2048-token output cap on Anthropic models,
+  // and it makes them prepend a visible thinking block. So this is the NORMAL reply shape now, not
+  // an edge case: '<think>The user wants me to return only JSON.</think>{"files":[...]}'.
+  const payload = { files: [{ path: 'SKILL.md', content: 'body' }], rationale: 'r' };
+  const json = JSON.stringify(payload);
+
+  for (const [label, text] of [
+    ['think + json', `<think>The user wants JSON.</think>${json}`],
+    ['think + newline + json', `<think>reasoning\nmore reasoning</think>\n${json}`],
+    ['think + fenced json', `<think>r</think>\n\`\`\`json\n${json}\n\`\`\``],
+    ['prose preamble', `Here is the result:\n${json}`],
+    ['unchanged plain json', json],
+  ]) {
+    assert.deepEqual(parseAuthorResponse(text).files, payload.files, label);
+  }
+});
+
+test('authoring creates NO git branch — nothing reaches git before a human approves', async (t) => {
+  // The flaw this closes: authorCandidate used to commit the draft to a branch on EVERY attempt and
+  // push it to origin whenever GH_TOKEN was set — before review. The approval gate governed only
+  // whether a skill went live in the library, so unreviewed machine-named branches reached the
+  // shared remote, and rejected drafts left branches behind.
+  const { execFileSync } = await import('node:child_process');
+  const { REPO_ROOT } = await import('../lib/paths.mjs');
+  const branches = () => execFileSync('git', ['branch', '--list', 'feature/*'],
+    { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+
+  const before = branches();
+  const skillName = `ms-nobranch-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  const result = await authorCandidate(candidate.id, {
+    config: testConfig(),
+    chatCompletion: async () => fakeChatResponse(JSON.stringify({ kind: 'new', rationale: 'r', files: goodFiles(skillName) })),
+    runGates: async () => ({ overallPass: true, structureScore: 100, rows: [] }),
+    sessions: [],
+  });
+
+  assert.equal(result.status, 'awaiting_review', 'the draft is staged and awaiting a human');
+  assert.equal(branches(), before, 'and NO branch was created');
+  // The draft still exists — it lives in staging, which is the source of truth, not a branch.
+  assert.ok(getCandidate(candidate.id));
+});
+
+/**
+ * The gap this closes, found by authoring a real skill.
+ *
+ * The system prompt has always said "you MUST ship at least one test — this is a blocking gate, not
+ * a nicety". It was not one: `runGates` marks Tests gate advisory unless the caller passes
+ * `requireTests`, and `authorCandidate` did not. The first real authored draft reached
+ * `awaiting_review` carrying `testsGate: FAIL — no parseable test found` inside an `overallPass: true`,
+ * because the model had written prose headings where the parser needs `<!-- INPUT:START -->`
+ * markers — which the prompt never showed it. A gate the prompt claims and the code does not
+ * enforce is worse than no gate: it makes an unmeasurable draft look measured.
+ */
+test('authoring asks for Tests gate to be BLOCKING, so a draft with no parseable test cannot pass', async (t) => {
+  const skillName = `gatet-probe-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => {
+    rmSync(candidatePath(candidate.id), { force: true });
+    rmSync(stagingSkillDir(candidate.id, skillName), { recursive: true, force: true });
+  });
+
+  const chatCompletion = async () => ({ choices: [{ message: { content: JSON.stringify({ files: [{ path: 'SKILL.md', content: 'draft' }] }) } }] });
+  const seen = [];
+  const runGates = async (dir, name, opts) => {
+    seen.push(opts);
+    return { overallPass: true, rows: [] };
+  };
+  await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, sessions: [] });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].requireTests, true,
+    'without this Tests gate is advisory and a testless draft reaches the review queue');
+});
+
+test('the author prompt carries the machine-read test format, not just an instruction to write one', () => {
+  const [, user] = buildAuthorMessages({
+    skillName: 'demo-skill',
+    cluster: { clusterId: 'c1', occurrences: 2, repoName: 'web-app' },
+    sessions: [],
+  });
+  // The three things a parseable test needs. The first draft authored for real had none of them,
+  // and the prompt's own closing line was "follow the format of an existing test if one was shown
+  // to you" — none ever was.
+  assert.match(user.content, /^name:/m, 'YAML frontmatter, not HTML comments');
+  assert.match(user.content, /^## Task$/m);
+  assert.match(user.content, /^## Expect$/m);
+  // And the fixtures, which are sections of the SAME file. A prompt describing either retired
+  // layout produces a draft whose fixtures nothing reads.
+  assert.match(user.content, /^## Positive$/m);
+  // The negative is OPTIONAL now — the template is positive-only, but the prompt must still name
+  // the negative as an option so an author who wants the stronger check knows it exists.
+  assert.match(user.content, /Negative/);
+  assert.match(user.content, /OPTIONAL/);
+  assert.ok(!/fixture-root|INPUT:START|tests\/fixtures\//.test(user.content),
+    'no retired format may be taught');
+});
+
+test('authorCandidate records repo access and passes the readable repos to the provider', async (t) => {
+  const skillName = `ms-test-repoaccess-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  let seenRepoDirs = null;
+  const chatCompletion = async (_req, opts) => { seenRepoDirs = opts.repoDirs; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  const runGates = async () => ({ overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
+
+  await authorCandidate(candidate.id, {
+    config: testConfig({ provider: 'claude-code' }), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [],
+  });
+
+  const rec = getCandidate(candidate.id).repoAccess;
+  assert.ok(rec, 'repo access is recorded on the candidate before the call');
+  assert.equal(rec.enabled, true);
+  assert.equal(rec.supported, true);
+  assert.ok(Array.isArray(rec.exposed), 'exposed is a list of repo names');
+  // Whatever resolved is exactly what the provider was handed — the record cannot claim access the
+  // model did not get.
+  assert.deepEqual(seenRepoDirs.map((r) => r.name), rec.exposed);
+});
+
+test('authorCandidate on a provider that is not a local CLI records unsupported and passes NO repos', async (t) => {
+  const skillName = `ms-test-remote-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  let seenRepoDirs = 'unset';
+  const chatCompletion = async (_req, opts) => { seenRepoDirs = opts.repoDirs; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  const runGates = async () => ({ overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
+
+  await authorCandidate(candidate.id, {
+    config: testConfig({ provider: 'some-remote-api' }), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [],
+  });
+
+  const rec = getCandidate(candidate.id).repoAccess;
+  assert.equal(rec.supported, false, 'only the local CLI harnesses can read repos');
+  assert.match(rec.reason, /not a local CLI harness/);
+  assert.deepEqual(seenRepoDirs, [], 'no repos handed to a provider that cannot read them');
+});
+
+// ─── the finish line is the approval bar ─────────────────────────────────────
+
+test('authoring keeps going while an APPROVAL-required advisory check fails, and stops once it passes', async (t) => {
+  // Found live: authoring stopped at overallPass, which leaves advisory rows out, so every draft
+  // reached review failing checks approval requires (size band, failure-mode line) — fixed by hand.
+  const skillName = `ms-test-bar-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+
+  const retryPrompts = [];
+  const chatCompletion = async ({ messages }) => {
+    retryPrompts.push(messages[messages.length - 1].content);
+    return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' }));
+  };
+  let gateCalls = 0;
+  const failureMode = { id: 'advisory.content.failureMode', label: 'Advisory — says what to do when uncertain or when a step fails', advisory: true, pass: false,
+    hint: 'name the failure it prevents and what the agent should do instead of guessing' };
+  const runGates = async () => {
+    gateCalls += 1;
+    return gateCalls === 1
+      ? { overallPass: true, structureScore: 95, passingScore: 85, rows: [failureMode] }
+      : { overallPass: true, structureScore: 95, passingScore: 85, rows: [{ ...failureMode, pass: true }] };
+  };
+
+  const result = await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, sessions: [] });
+  assert.equal(result.status, 'awaiting_review');
+  assert.equal(result.attempts, 2, 'a draft passing overallPass but failing an approval check is re-authored');
+  assert.match(retryPrompts[1], /content\.failureMode/);
+  assert.match(retryPrompts[1], /fix:/, 'the retry carries the same remediation Auto-fix sends');
+});
+
+test('out of attempts with only advisory gaps left: the draft still goes to review, not to failed', async (t) => {
+  const skillName = `ms-test-bar-out-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+  t.after(() => cleanup(candidate));
+  let calls = 0;
+  const chatCompletion = async () => { calls += 1; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  const runGates = async () => ({ overallPass: true, structureScore: 95, passingScore: 85,
+    rows: [{ id: 'advisory.budget', label: 'Advisory — between 400 and 2000 tokens', advisory: true, pass: false }] });
+
+  const result = await authorCandidate(candidate.id, { config: testConfig({ maxAttempts: 2 }), chatCompletion, runGates, sessions: [] });
+  assert.equal(result.status, 'awaiting_review');
+  assert.equal(calls, 2, 'bounded by maxAttempts');
+});
+
+test('the authoring prompt names the checks approval requires, from the check definitions', async () => {
+  const { approvalChecksSection } = await import('../lib/prompt.mjs');
+  const { ADVISORY_CHECKS, ANTI_PATTERNS } = await import('../lib/skill-eval.mjs');
+  const section = approvalChecksSection();
+  for (const c of ADVISORY_CHECKS) assert.ok(section.includes(c.label), `missing: ${c.label}`);
+  for (const a of ANTI_PATTERNS) assert.ok(section.includes(a.label), `missing anti-pattern: ${a.label}`);
+  const msgs = buildAuthorMessages({ skillName: 's', cluster: { key: 'k', repoName: 'r', occurrences: 3 }, sessions: [], guideExcerpt: '' });
+  assert.ok(msgs.map((m) => m.content).join('\n').includes(section));
+});
+
+test('a draft of similar work to a rejected one is told the reviewer\'s reason in its prompt', async (t) => {
+  const skillName = `ms-test-rejfb-${randomHex(4)}`;
+  const priorRejections = { blocking: [], feedback: [{ skillName: 'old-narrow-skill', reasonCode: 'too-narrow', reasonLabel: 'Too narrow — generalize it', note: 'only covered one repo' }] };
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: { ...CLEARED, priorRejections } });
+  t.after(() => cleanup(candidate));
+  let prompt = '';
+  const chatCompletion = async ({ messages }) => {
+    prompt = messages.map((m) => m.content).join('\n');
+    return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' }));
+  };
+  const runGates = async () => ({ overallPass: true, structureScore: 95, passingScore: 85, rows: [] });
+  await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, sessions: [] });
+  assert.match(prompt, /old-narrow-skill/);
+  assert.match(prompt, /only covered one repo/);
+  assert.match(prompt, /GENERAL procedure/);
+});

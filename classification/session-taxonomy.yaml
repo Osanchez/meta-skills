@@ -1,0 +1,91 @@
+# session-taxonomy.yaml — how to classify an AGENT SESSION.
+#
+# Distinct from .ai-shared/context/spec-taxonomy.yaml, which classifies spec DOCS and is frozen v1.
+# Sessions are a different population: a doc describes one feature, a session is a unit of WORK, and
+# the questions we ask of it are different. This vocabulary is session-specific and free to evolve.
+#
+# A session is classified on THREE ORTHOGONAL axes — every session has a value on all three:
+#
+#   1. repos        WHERE the work happened        (derived from file paths; uses repos.yaml)
+#   2. workType     WHAT KIND of work it was        (derived from the SHAPE of the session)
+#   3. featureAreas WHICH subsystem was touched     (derived from paths + commands; 2-level)
+#
+# Data only. classify.mjs reads this file; README.md explains the method. Adding an area or
+# sub-area = add an entry with keywords and re-run the classifier. Keep keywords lowercase.
+
+schemaVersion: 1
+
+# ── Axis 2: type of work ─────────────────────────────────────────────────────
+#
+# Detected from what the session DID, not from vocabulary — see classify.mjs. The `hints` below
+# only sharpen a detection the session shape already suggests (e.g. a test command, an ops tool);
+# they are not the primary signal. Order is priority: the first whose rule fires wins.
+workTypes:
+  investigation:                 # the "question" case: understanding, not changing
+    description: Reading and running commands to understand something; few or no file edits.
+  test:
+    description: Writing or running tests as the primary activity.
+    hints: [test, spec, pytest, jest, "npm test", "go test", apptests, factory_boy]
+  ops:
+    description: Bringing up/config'ing the stack or environment, not changing product code.
+    hints: [systemctl, docker, podman, compose, "npm run ai:", make, deploy, ".env", supervisord]
+  docs:
+    description: Writing or editing documentation, not code.
+    hints: [readme, ".md", changelog, docs/]
+  bugfix:
+    description: Editing existing code to correct behavior; often a failing-then-passing test.
+  feature:
+    description: Adding new capability — typically new files/modules rather than edits alone.
+  refactor:
+    description: Restructuring existing code with no behavior change.
+    hints: [refactor, rename, extract, cleanup, dedupe]
+
+# ── Axis 3: feature area (2-level: area → optional subArea) ───────────────────
+#
+# `keywords` classify the AREA. `subAreas` refine it when the transcript carries the signal — a
+# session is tagged with the area always, and with a subArea only when one matches. A session can
+# match several areas (real work spans them); classify.mjs caps and ranks by match strength.
+featureAreas:
+  # network-level concerns: name resolution, proxies, transport, scanning
+  networking:
+    keywords: [networking, dns, dhcp, proxy, load balancer, firewall, tls, websocket, "tcp ", "udp ", port scan]
+  # cloud platforms and infrastructure-as-code
+  cloud:
+    keywords: ["aws ", azure, gcp, terraform, kubernetes, s3 bucket, serverless, cloud deploy]
+  # asynchronous messaging between services
+  messaging:
+    keywords: [message bus, message queue, kafka, rabbitmq, pubsub, webhook, event stream]
+  # bulk data flowing into the system, a SEPARATE concern from messaging
+  data-pipeline:
+    keywords: [ingestion, etl, payload, batch import, data pipeline, bulk data, ready queue]
+  # schema/migrations + query performance
+  database:
+    keywords: [migration, schema, postgres, sqlite, "sql", table, "model ", orm]
+    subAreas:
+      schema:      [makemigrations, alter column, add column, index, unique constraint]
+      performance: [partition, explain, query plan, slow query]
+  ui:
+    keywords: [vue, frontend, "spa", pinia, ".vue", component, form field, widget, primevue, autocomplete]
+  api:
+    keywords: [endpoint, "rest ", serializer, viewset, url pattern, "http request", pagination, "status code"]
+  access-control:
+    keywords: [rbac, permission, "role ", multi-tenant, tenant, oauth, login session, has_perm]
+  integration:
+    keywords: [integration, external system, third-party, sync source]
+  jobs:
+    keywords: [celery, async job, background task, task processor, redis job, periodic job, "job_id"]
+  secrets:
+    keywords: [secret, credential, password, encryption, vault]
+  reporting:
+    keywords: [report, dashboard, aggregation, "count ", summary]
+  # work on THIS repo's own tooling (a large share of sessions)
+  devtools-tooling:
+    keywords: [metaskills, meta-skill, skill-eval, "ai:sync", "ai:setup", bench/, context mcp, capture hook, openskills]
+
+
+# Detection thresholds for workType, kept here so they are tunable without touching code.
+workTypeRules:
+  investigationMaxWriteRatio: 0.15   # <=15% of steps are writes -> investigation
+  testFileMajority: 0.5              # >50% of touched files are test files -> test
+  docsFileMajority: 0.6             # >60% of touched files are .md -> docs
+  featureNewFileMajority: 0.5        # >50% of writes create NEW files -> feature (else bugfix)

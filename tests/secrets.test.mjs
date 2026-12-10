@@ -1,0 +1,197 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync, rmSync, statSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describeSecrets, patchSecrets, SecretWriteError, ENV_PATH } from '../lib/secrets.mjs';
+import { getConfig, resetConfigCache } from '../lib/config.mjs';
+import { summarizeUsage } from '../lib/usage.mjs';
+
+/** METASKILLS_ENV_FILE points .env into the sandbox, so these writes never reach real credentials.
+ *  The process.env save/restore still matters: that is genuinely shared across tests in a file. */
+function isolateEnv(t) {
+  const backup = existsSync(ENV_PATH) ? readFileSync(ENV_PATH, 'utf8') : null;
+  const priorG = process.env.GH_TOKEN;
+  t.after(() => {
+    if (backup === null) rmSync(ENV_PATH, { force: true });
+    else writeFileSync(ENV_PATH, backup, { mode: 0o600 });
+    if (priorG === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = priorG;
+    resetConfigCache();
+  });
+}
+
+test('a saved token takes effect immediately, with no restart', (t) => {
+  isolateEnv(t);
+  patchSecrets({ GH_TOKEN: 'tok-abcd1234' });
+
+  assert.equal(process.env.GH_TOKEN, 'tok-abcd1234', 'live in this process');
+  assert.equal(getConfig().delivery.ghToken, 'tok-abcd1234', 'and the config cache was dropped');
+  assert.match(readFileSync(ENV_PATH, 'utf8'), /^GH_TOKEN=tok-abcd1234$/m, 'and persisted for restarts');
+});
+
+test('describeSecrets never returns the value — only presence, last4 and length', (t) => {
+  isolateEnv(t);
+  patchSecrets({ GH_TOKEN: 'supersecretvalue9999' });
+
+  const described = describeSecrets();
+  const serialized = JSON.stringify(described);
+  assert.equal(described.GH_TOKEN.configured, true);
+  assert.equal(described.GH_TOKEN.last4, '9999');
+  assert.equal(described.GH_TOKEN.length, 20);
+  assert.equal(serialized.includes('supersecretvalue9999'), false, 'the secret must not be serializable to a client');
+});
+
+test('writing one secret preserves comments and unmanaged keys in .env', (t) => {
+  isolateEnv(t);
+  writeFileSync(ENV_PATH, '# a comment\nMETASKILLS_PORT=8095\nGH_TOKEN=old\n', { mode: 0o600 });
+
+  patchSecrets({ GH_TOKEN: 'new-value' });
+
+  const text = readFileSync(ENV_PATH, 'utf8');
+  assert.match(text, /^# a comment$/m, 'comment survived');
+  assert.match(text, /^METASKILLS_PORT=8095$/m, 'unmanaged key survived');
+  assert.match(text, /^GH_TOKEN=new-value$/m, 'managed key replaced in place');
+  assert.equal(/GH_TOKEN=old/.test(text), false, 'old value gone');
+});
+
+test('clearing a secret removes the line and unsets it live', (t) => {
+  isolateEnv(t);
+  patchSecrets({ GH_TOKEN: 'ghp_example' });
+  assert.equal(process.env.GH_TOKEN, 'ghp_example');
+
+  patchSecrets({ GH_TOKEN: null });
+
+  assert.equal(process.env.GH_TOKEN, undefined);
+  assert.equal(/GH_TOKEN=/.test(readFileSync(ENV_PATH, 'utf8')), false);
+  assert.equal(describeSecrets().GH_TOKEN.configured, false);
+});
+
+test('a newline in a value is rejected — it would inject extra env vars', (t) => {
+  isolateEnv(t);
+  assert.throws(() => patchSecrets({ GH_TOKEN: 'good\nEVIL=1' }), SecretWriteError);
+  assert.throws(() => patchSecrets({ GH_TOKEN: 'trailing ' }), SecretWriteError);
+  assert.throws(() => patchSecrets({ NOT_MANAGED: 'x' }), SecretWriteError);
+  assert.throws(() => patchSecrets({}), SecretWriteError);
+});
+
+test('.env is written 0600', (t) => {
+  isolateEnv(t);
+  patchSecrets({ GH_TOKEN: 'perm-check' });
+  assert.equal(statSync(ENV_PATH).mode & 0o777, 0o600);
+});
+
+test('GH_TOKEN is the only managed secret, and it carries no invented expiry', (t) => {
+  isolateEnv(t);
+  patchSecrets({ GH_TOKEN: 'ghp_plain' });
+  const d = describeSecrets();
+  assert.deepEqual(Object.keys(d), ['GH_TOKEN']);
+  assert.equal('expiresAt' in d.GH_TOKEN, false);
+});
+
+// ---- usage meter ----
+
+test('summarizeUsage totals the current month and splits by model', () => {
+  const now = '2026-08-19T12:00:00.000Z';
+  const dir = mkdtempSync(join(tmpdir(), 'ms-usage-'));
+  const path = join(dir, 'usage.jsonl');
+  writeFileSync(path, [
+    JSON.stringify({ ts: '2026-08-18T10:00:00.000Z', model: 'sonnet', usage: { prompt_tokens: 100, completion_tokens: 50 } }),
+    JSON.stringify({ ts: '2026-08-19T10:00:00.000Z', model: 'sonnet', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } }),
+    JSON.stringify({ ts: '2026-07-01T10:00:00.000Z', model: 'sonnet', usage: { total_tokens: 9999 } }), // last month
+    JSON.stringify({ ts: '2026-08-19T11:00:00.000Z', model: 'haiku', usage: { total_tokens: 7 } }),
+  ].join('\n') + '\n');
+
+  const u = summarizeUsage({ now, path, config: { authoring: { monthlyTokenBudget: 0 } } });
+  assert.equal(u.month, '2026-08');
+  assert.equal(u.calls, 3, 'last month is excluded');
+  assert.equal(u.inputTokens, 110);
+  assert.equal(u.outputTokens, 55);
+  assert.equal(u.totalTokens, 172, '150 (derived) + 15 + 7');
+  assert.equal(u.percentOfBudget, null, 'no budget means no invented percentage');
+  assert.deepEqual(u.byModel.map((m) => m.model), ['sonnet', 'haiku']);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('summarizeUsage fills the meter against a budget and flags going over', () => {
+  const now = '2026-08-19T12:00:00.000Z';
+  const dir = mkdtempSync(join(tmpdir(), 'ms-usage-'));
+  const path = join(dir, 'budget.jsonl');
+  writeFileSync(path, JSON.stringify({ ts: '2026-08-19T10:00:00.000Z', model: 'm', usage: { total_tokens: 90 } }) + '\n');
+
+  const under = summarizeUsage({ now, path, config: { authoring: { monthlyTokenBudget: 100 } } });
+  assert.equal(under.percentOfBudget, 90);
+  assert.equal(under.overBudget, false);
+
+  const over = summarizeUsage({ now, path, config: { authoring: { monthlyTokenBudget: 50 } } });
+  assert.equal(over.percentOfBudget, 100, 'clamped at 100 so the bar cannot overflow');
+  assert.equal(over.overBudget, true);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('summarizeUsage tolerates a missing log and malformed entries', () => {
+  const u = summarizeUsage({ now: '2026-08-19T12:00:00.000Z', path: '/nonexistent/x.jsonl', config: { authoring: {} } });
+  assert.equal(u.calls, 0);
+  assert.equal(u.totalTokens, 0);
+  assert.deepEqual(u.byModel, []);
+});
+
+test('summarizeUsage derives cost from configured rates, and reports unknown when unpriced', () => {
+  const now = '2026-08-19T12:00:00.000Z';
+  const dir = mkdtempSync(join(tmpdir(), 'ms-cost-'));
+  const path = join(dir, 'cost.jsonl');
+  writeFileSync(path, [
+    JSON.stringify({ ts: '2026-08-19T10:00:00.000Z', model: 'priced', usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 } }),
+    JSON.stringify({ ts: '2026-08-19T10:05:00.000Z', model: 'unpriced', usage: { total_tokens: 50 } }),
+  ].join('\n') + '\n');
+
+  const config = { authoring: { rates: { priced: { inputPer1M: 3, outputPer1M: 15 } } } };
+  const u = summarizeUsage({ now, path, config });
+
+  assert.equal(u.estimatedCostUsd, 18, '1M input at $3 + 1M output at $15');
+  assert.equal(u.pricedCalls, 1);
+  assert.equal(u.unpricedCalls, 1, 'a model with no rate is counted, not silently priced at 0');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('summarizeUsage reports cost as unknown (null) rather than 0 when nothing is priced', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-cost-'));
+  const path = join(dir, 'none.jsonl');
+  writeFileSync(path, JSON.stringify({ ts: '2026-08-19T10:00:00.000Z', model: 'x', usage: { total_tokens: 100 } }) + '\n');
+
+  const u = summarizeUsage({ now: '2026-08-19T12:00:00.000Z', path, config: { authoring: {} } });
+
+  assert.equal(u.estimatedCostUsd, null, 'unpriced is unknown, not free — 0 would understate spend');
+  assert.equal(u.unpricedCalls, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('summarizeUsage surfaces calls that did not finish cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-trunc-'));
+  const path = join(dir, 'trunc.jsonl');
+  writeFileSync(path, [
+    JSON.stringify({ ts: '2026-08-19T10:00:00.000Z', model: 'm', usage: { total_tokens: 10 }, finishReason: 'stop' }),
+    JSON.stringify({ ts: '2026-08-19T10:01:00.000Z', model: 'm', usage: { total_tokens: 10 }, finishReason: 'length', requestId: 'req-1' }),
+  ].join('\n') + '\n');
+
+  const u = summarizeUsage({ now: '2026-08-19T12:00:00.000Z', path, config: { authoring: {} } });
+
+  assert.equal(u.truncatedCalls.length, 1, 'only the non-stop one');
+  assert.equal(u.truncatedCalls[0].finishReason, 'length');
+  assert.equal(u.truncatedCalls[0].requestId, 'req-1');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('summarizeUsage keeps the resolved upstream model per alias', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-resolved-'));
+  const path = join(dir, 'r.jsonl');
+  const arn = 'arn:aws:bedrock:us-east-1:0:application-inference-profile/abc';
+  writeFileSync(path, JSON.stringify({
+    ts: '2026-08-19T10:00:00.000Z', model: 'alias', resolvedModel: arn, usage: { total_tokens: 5 },
+  }) + '\n');
+
+  const u = summarizeUsage({ now: '2026-08-19T12:00:00.000Z', path, config: { authoring: {} } });
+
+  assert.equal(u.byModel[0].model, 'alias');
+  assert.equal(u.byModel[0].resolvedModel, arn, 'the gateway resolves an alias to a Bedrock profile ARN');
+  rmSync(dir, { recursive: true, force: true });
+});

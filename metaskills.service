@@ -1,0 +1,32 @@
+[Unit]
+Description=Meta-Skills Command Center
+After=network.target
+
+[Service]
+Type=simple
+# A USER unit: install to ~/.config/systemd/user/, not /etc/systemd/system/.
+#     mkdir -p ~/.config/systemd/user
+#     cp metaskills.service ~/.config/systemd/user/
+#     systemctl --user daemon-reload && systemctl --user enable --now metaskills
+#
+# %h is your home folder. The paths below assume this checkout is at ~/meta-skills; edit the three
+# lines if it lives elsewhere.
+WorkingDirectory=%h/meta-skills
+# bin/serve.sh finds node and the claude CLI, which systemd's minimal PATH usually cannot.
+ExecStart=%h/meta-skills/bin/serve.sh
+
+# Optional: the server starts with authoring and delivery disabled without it.
+EnvironmentFile=-%h/meta-skills/.env
+
+Restart=on-failure
+RestartSec=5s
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=metaskills
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

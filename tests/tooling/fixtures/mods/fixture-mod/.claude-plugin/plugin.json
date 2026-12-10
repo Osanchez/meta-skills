@@ -1,0 +1,6 @@
+{
+  "name": "fixture-mod",
+  "version": "0.1.0",
+  "description": "Test fixture for the mods harness",
+  "types": "./types/index.d.ts"
+}

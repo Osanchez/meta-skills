@@ -1,0 +1,13 @@
+# Repository registry for this skill library.
+# Repos can also be added per person from the hub's Settings page, which needs no edit here.
+#
+# Each entry:
+#   root:    default checkout path (~ is expanded). Settings can override it per machine.
+#   detect:  keywords matched against task text and cwd path
+#
+# repos:
+#   my-app:
+#     root: ~/my-app
+#     detect:
+#       - "my-app"
+repos:

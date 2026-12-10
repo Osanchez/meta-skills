@@ -1,0 +1,59 @@
+{
+  "$comment": "Machine-readable index of every IDE/agent session source the meta-skills pipeline can ingest or export. One entry per source. Paths use ~ for the user home; never hardcode an absolute home path. 'perSessionFiles' names the sibling files that make up one session on disk, with each one's role, so an export can grab and pack exactly what it needs. See the per-source .md spec for the event schema.",
+  "schemaVersion": 1,
+  "sources": {
+    "claude": {
+      "label": "Claude Code",
+      "status": "captured",
+      "capture": "live hooks",
+      "transcriptDir": "~/.claude/projects/<url-encoded-cwd>/",
+      "transcriptGlob": "~/.claude/projects/*/*.jsonl",
+      "perSessionFiles": [
+        { "glob": "<session-uuid>.jsonl", "role": "transcript", "format": "jsonl", "required": true }
+      ],
+      "lineFormat": "jsonl",
+      "lineKeys": ["sessionId", "type", "timestamp", "content", "operation"],
+      "hookConfig": "~/.claude/settings.json (hooks.PostToolUse / hooks.UserPromptSubmit / hooks.Stop / hooks.SessionEnd)",
+      "captureScripts": ["hooks/capture-step.mjs", "hooks/capture-prompt.mjs", "hooks/capture-seal.mjs"],
+      "adapter": null,
+      "capturesUserPrompt": true,
+      "spec": "claude.md"
+    },
+    "kiro": {
+      "label": "Kiro CLI",
+      "status": "captured",
+      "capture": "on-disk import (adapter); live hooks available",
+      "transcriptDir": "~/.kiro/sessions/cli/",
+      "transcriptGlob": "~/.kiro/sessions/cli/*.jsonl",
+      "perSessionFiles": [
+        { "glob": "<session-uuid>.jsonl", "role": "transcript", "format": "jsonl", "required": true },
+        { "glob": "<session-uuid>.json", "role": "state", "format": "json", "required": false },
+        { "glob": "<session-uuid>.history", "role": "input-history", "format": "text", "required": false },
+        { "glob": "<session-uuid>.lock", "role": "active-marker", "format": "none", "required": false }
+      ],
+      "lineFormat": "jsonl",
+      "lineKeys": ["version", "kind", "data"],
+      "eventKinds": ["Prompt", "AssistantMessage", "ToolResults"],
+      "toolKinds": ["ExecuteCmd", "FileWrite", "FileRead", "Grep", "Mcp", "Task", "Code", "Summary", "AgentCrew"],
+      "hookConfig": "Kiro agent config, hooks block (agentSpawn / userPromptSubmit / preToolUse / postToolUse / stop)",
+      "adapter": "lib/kiro/adapter.mjs",
+      "importer": "lib/kiro/import.mjs",
+      "completeWhen": "no sibling <uuid>.lock and non-empty transcript",
+      "capturesUserPrompt": true,
+      "spec": "kiro.md"
+    },
+    "cursor": {
+      "label": "Cursor",
+      "status": "pending-files",
+      "capture": "not yet — no transcript store present on this machine",
+      "transcriptDir": null,
+      "transcriptGlob": null,
+      "perSessionFiles": [],
+      "knownStorageHypothesis": "VS Code-derived: chat history in a SQLite state.vscdb under the Cursor user-data dir (workspaceStorage/<hash>/state.vscdb and globalStorage/state.vscdb). Unconfirmed here; only ~/.cursor/mcp.json exists.",
+      "adapter": null,
+      "capturesUserPrompt": null,
+      "spec": "cursor.md",
+      "blockedOn": "acquire a real Cursor chat/session export to confirm the schema"
+    }
+  }
+}
