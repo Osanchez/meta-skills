@@ -7,7 +7,8 @@ import {
 } from '../../lib/eval-queue.mjs';
 import { SKILLS_DIR, PROBES_DIR } from '../../lib/paths.mjs';
 import { HARNESSES, DEFAULT_HARNESS } from '../../bench/lib/eval-harness.mjs';
-import { evaluationHarness } from '../../lib/config.mjs';
+import { evaluationHarness, getConfig } from '../../lib/config.mjs';
+import { assertWithinBudget, BudgetExceededError } from '../../lib/usage.mjs';
 import { projectRunCost } from '../../lib/run-cost.mjs';
 import { discoverProbes, discoverContract } from '../../bench/lib/discover.mjs';
 import { planContractRun } from '../../bench/run-contract-lift.mjs';
@@ -16,6 +17,22 @@ import { readRoutingResult } from '../../bench/lib/routing-result.mjs';
 import { queueEventSinks } from './eval-queue.mjs';
 
 const KINDS = new Set(['lift', 'regression', 'contract']);
+
+/**
+ * Refuse a Tier-3 start that would reach the monthly cap. `plannedUsd` is the same projection the
+ * confirm dialog shows (`estimate.cost.projectedUsd`); null (never measured) plans as 0, so an
+ * unmeasured run is still refused once spend alone has reached the cap.
+ */
+function refuseOverBudget(plannedUsd) {
+  try {
+    assertWithinBudget(getConfig(), { plannedUsd: plannedUsd ?? 0 });
+  } catch (err) {
+    if (err instanceof BudgetExceededError) {
+      throw new HttpError(402, err.message, { code: err.code, spentUsd: err.spentUsd, plannedUsd: err.plannedUsd, capUsd: err.capUsd });
+    }
+    throw err;
+  }
+}
 
 /**
  * The web-facing half of the Tier-3 cost gate. `bench/run-skill-test.mjs` /
@@ -71,6 +88,8 @@ export function registerTier3Routes(router, { sseHub }) {
       return;
     }
     const alreadyRunning = queueLoopActive();
+    // Joining a running queue starts nothing; the cap is checked when the loop would START.
+    if (!alreadyRunning) refuseOverBudget(projectRunCost({ skill: ROUTING_OWNER, kind: 'routing', trials }).projectedUsd);
     const extraArgs = skills.length === library.length ? [] : ['--skills', skills.join(',')];
     const { added } = addEntries({ skills: [ROUTING_OWNER], kind: 'routing', runs, harness, invocations: trials, extraArgs });
     if (!alreadyRunning) {
@@ -176,6 +195,10 @@ export function registerTier3Routes(router, { sseHub }) {
     // The exact count of agent runs the entry will make — a regression run is every probe in both
     // arms, not the 2×K a lift run is; the queue and the Dashboard showed 6 for a 30-run entry.
     const exact = contractPlan?.trials ?? (kind === 'regression' ? runs * 2 * discoverProbes(PROBES_DIR).specs.length : null);
+    if (!alreadyRunning) {
+      const plannedTrials = exact ?? runs * 2 * (kind === 'lift' ? 1 : 0);
+      refuseOverBudget(projectRunCost({ skill: name, kind, trials: plannedTrials }).projectedUsd);
+    }
     const { queue, added } = addEntries({ skills: [name], kind, runs, harness, invocations: exact });
     const entry = added[0] ?? queue.entries.find((e) => e.skill === name && e.kind === kind && e.status !== 'done');
     const ahead = queue.entries.filter((e) => e.status === 'queued' && e.id !== entry?.id).length;

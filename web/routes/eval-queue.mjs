@@ -27,6 +27,8 @@ import {
 } from '../../lib/eval-queue.mjs';
 import { costPerRun } from '../../lib/run-cost.mjs';
 import { HARNESSES } from '../../bench/lib/eval-harness.mjs';
+import { getConfig } from '../../lib/config.mjs';
+import { assertWithinBudget, BudgetExceededError } from '../../lib/usage.mjs';
 
 /**
  * Where a draining queue reports to. Shared with the tier3 route, which is the other door onto
@@ -127,6 +129,21 @@ export function registerEvalQueueRoutes(router, { sseHub }) {
         limits,
       });
       return;
+    }
+
+    // Monthly cap: planned spend is the same projection the confirm step shows (null = never
+    // measured, planned as 0). Refused before anything starts.
+    const plannedUsd = pending.reduce((a, e) => {
+      const c = costPerRun({ skill: e.skill, kind: e.kind });
+      return a + (c.costPerRunUsd == null ? 0 : c.costPerRunUsd * invocationsFor(e.runs));
+    }, 0);
+    try {
+      assertWithinBudget(getConfig(), { plannedUsd });
+    } catch (err) {
+      if (err instanceof BudgetExceededError) {
+        throw new HttpError(402, err.message, { code: err.code, spentUsd: err.spentUsd, plannedUsd: err.plannedUsd, capUsd: err.capUsd });
+      }
+      throw err;
     }
 
     // Fire-and-return: the loop runs for minutes-to-hours. Progress lands in the queue file (polled
