@@ -7,7 +7,8 @@ import { useProviders, loadProviders } from '../hooks/useProviders.js';
 import { EFFORTS, effectiveJob, modelOptions, modelProblem, missingKeysText, SANDBOX_MEANING } from '../providerJobs.js';
 import { DataTable } from '../components/DataTable.jsx';
 import { RepositoriesCard } from '../components/RepoSettings.jsx';
-import { RootFolderCard, VersionsCard, LibraryRootCard } from '../components/MachineSettings.jsx';
+import { VersionsCard, LibraryRootCard } from '../components/MachineSettings.jsx';
+import { withoutLegacyRows } from '../usageView.js';
 import { formatDate, formatTimestamp, formatUtc, browserTimeZone, timeZoneOptions, setDisplayTimeZone } from '../time.js';
 
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString());
@@ -229,14 +230,34 @@ function BudgetRow({ b, reload }) {
   );
 }
 
+/** The combined monthly cap (budgets.totalMonthlyUsd): dollars, 0 = no cap. */
+function CapInput({ cap, reload }) {
+  const [val, setVal] = useState(String(cap || 0));
+  const [st, save] = useSaver(reload);
+  const num = Number(val);
+  const valid = val.trim() !== '' && Number.isFinite(num) && num >= 0;
+  const changed = valid && num !== cap;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+      <span className="relative block w-40">
+        <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted">$</span>
+        <input className="field !py-1.5 !pl-7" type="text" inputMode="decimal"
+          aria-label="Combined monthly cap in dollars" value={val} onChange={(e) => setVal(e.target.value)} />
+      </span>
+      <button className="btn btn-primary !px-3 !py-1.5" disabled={!changed} onClick={() => save(() => api.updateSettings({ 'budgets.totalMonthlyUsd': num }))}>Save</button>
+      <Status s={st} />
+      {!valid ? <span className="text-[11px] text-bad">Enter a number, 0 or more.</span> : null}
+    </div>
+  );
+}
+
 /**
- * Monthly budgets from the usage payload: one settable row per registry provider (dollars), the
- * combined cap, and any legacy row that has spend or a limit (read-only, never settable here).
+ * Monthly budgets from the usage payload: one settable row per registry provider (dollars) and the
+ * settable combined cap. Legacy rows are not listed (their spend still counts toward the cap).
  */
 function BudgetsCard({ usage, settings, reload }) {
   const rows = usage?.budgets ?? [];
   const current = rows.filter((b) => !b.legacy);
-  const legacy = rows.filter((b) => b.legacy && (b.limit > 0 || b.spent > 0));
   const cap = Number(usage?.budgetTotalMonthlyUsd ?? settings?.budgetTotalMonthlyUsd) || 0;
   // The server's combined month-to-date (providers, legacy Claude Code and Tier-3 trials). Fall back to
   // the per-provider rows only for a payload that predates it.
@@ -255,26 +276,16 @@ function BudgetsCard({ usage, settings, reload }) {
       </div>
       <div className="mt-3 rounded-xl2 border border-hair p-3" data-testid="combined-cap">
         <div className="eyebrow">Combined cap</div>
+        <CapInput cap={cap} reload={reload} />
         <div className="mt-1.5">
           <BudgetBar b={{ unit: 'usd', limit: cap, spent: spentUsd, percent: cap > 0 ? Math.round((spentUsd / cap) * 100) : null, over: cap > 0 ? spentUsd > cap : null }} />
         </div>
         <p className="mt-1.5 text-[11px] text-muted">
-          {cap > 0 ? `budgets.totalMonthlyUsd = $${cap}, set in the config file.` : 'No combined cap is set (budgets.totalMonthlyUsd, set in the config file).'}{' '}
+          {cap > 0 ? `Capped at $${cap} a month.` : 'No combined cap is set.'}{' '}
           It counts every provider's dollars, any legacy Claude Code spend, and Tier-3 trials. A call with no known price adds nothing, but is never treated as free.
           {unpriced > 0 ? <span className="text-warn" data-testid="unpriced-trials"> {unpriced} Tier-3 trial{unpriced === 1 ? '' : 's'} this month had no known price, so the real spend is higher than shown.</span> : null}
         </p>
       </div>
-      {legacy.length ? (
-        <div className="mt-3 space-y-2">
-          <div className="eyebrow">Legacy runs (read-only)</div>
-          {legacy.map((b) => (
-            <div key={b.harness} className="rounded-xl2 border border-hair bg-panel p-3">
-              <div className="mb-1.5"><HarnessBadge id={b.harness} /></div>
-              <BudgetBar b={b} />
-            </div>
-          ))}
-        </div>
-      ) : null}
     </Card>
   );
 }
@@ -357,7 +368,7 @@ const USAGE_PERIODS = [
   ['all', 'All time'],
 ];
 
-/** The provider filter, from the usage payload's own `providerOptions` (registry ids, then legacy). */
+/** The provider filter, from the usage payload's own `providerOptions` (registry providers only). */
 const usageProviderChoices = (usage) => [['all', 'All providers'], ...(usage?.providerOptions ?? []).map((o) => [o.id, o.label])];
 
 /** How a dollar figure was arrived at, never blended: computed from rates, reported by the provider,
@@ -453,7 +464,9 @@ function usageModelColumns(maxModelCalls) {
   ];
 }
 
-function UsageCard({ usage, period, onPeriod, provider, onProvider }) {
+function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) {
+  // Legacy (Claude Code, Kiro) and unknown rows are not listed; the server still counts them.
+  const usage = withoutLegacyRows(rawUsage);
   if (!usage) return null;
   const models = usage.byModel || [];
   const harnessRows = usage.byProvider || [];
@@ -477,15 +490,13 @@ function UsageCard({ usage, period, onPeriod, provider, onProvider }) {
 
       {/* Harness AND period scope every number below. The card once mixed a calendar-month
           headline with a rolling-30-day breakdown, so its parts could exceed its whole. */}
-      <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
         <Tile label={`Calls · ${usage.periodLabel}`} value={fmt(usage.calls)} sub={usage.unknownCostCalls ? `${usage.unknownCostCalls} with unknown cost` : null} />
         <Tile label="Tokens" value={compact(usage.totalTokens || (usage.inputTokens + usage.outputTokens))}
           sub={`${compact(usage.inputTokens)} in · ${compact(usage.outputTokens)} out`} />
         {/* Separate tiles, never one sum: a prediction must not carry a receipt's authority. */}
         <Tile label="Reported / measured cost" value={usage.measuredCostUsd != null ? money(usage.measuredCostUsd) : '—'}
           sub={usage.estimatedOnlyCostUsd != null ? `+ ~${money(usage.estimatedOnlyCostUsd)} estimated (${usage.estimatedCalls} calls)` : usage.measuredCalls ? `${usage.measuredCalls} calls` : 'none this period'} />
-        <Tile label="Legacy Kiro credits" value={usage.creditsUsed != null ? usage.creditsUsed.toLocaleString() : '—'}
-          sub={usage.creditCalls ? `${usage.creditCalls} calls · no dollar rate` : 'none this period'} />
       </div>
 
       {/* Budgets are monthly and per provider, so they ignore the period buttons above. They have
@@ -581,8 +592,6 @@ export default function Settings() {
   // Refetches on change: the server owns the period arithmetic, so the client never re-derives a
   // total from a differently-scoped payload.
   const usage = useApi(() => api.usage('30d', usagePeriod, usageProvider), [usagePeriod, usageProvider]);
-  // Bumped when the root folder changes, so the repo list re-reads where repos are.
-  const [rootRev, setRootRev] = useState(0);
   if (settings.loading && !settings.data) return <Loading label="Loading settings…" />;
   if (settings.error && !settings.data) return <ErrorNote error={settings.error} />;
   const reloadAll = () => { settings.reload(); usage.reload(); };
@@ -595,11 +604,10 @@ export default function Settings() {
       </div>
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
         <LibraryRootCard />
-        <RootFolderCard onChanged={() => { setRootRev((n) => n + 1); settings.reload(); }} />
       </div>
       <VersionsCard />
       <TimeZoneCard settings={settings.data?.settings} reload={settings.reload} />
-      <RepositoriesCard key={rootRev} settings={settings.data} reloadSettings={settings.reload} />
+      <RepositoriesCard reloadSettings={settings.reload} />
       <BudgetsCard usage={usage.data} settings={settings.data} reload={reloadAll} />
       <UsageCard usage={usage.data} period={usagePeriod} onPeriod={setUsagePeriod}
         provider={usageProvider} onProvider={setUsageProvider} />

@@ -26,6 +26,9 @@ export const LEGACY_RUNNERS = {
 /** The product mark for a model family, where the app ships one. */
 const FAMILY_LOGO = { anthropic: '/img/claude.svg' };
 
+/** The mark for a registry provider, by id. Gemini and OpenRouter come from Simple Icons (CC0). */
+const PROVIDER_LOGO = { anthropic: '/img/claude.svg', gemini: '/img/gemini.svg', openrouter: '/img/openrouter.svg' };
+
 let registry = null;
 const listeners = new Set();
 
@@ -65,7 +68,7 @@ export function harnessMeta(idOrKey, modelArg = null) {
   if (p) {
     const label = p.label;
     return {
-      id: p.id, label, short: label, family: p.family ?? null, logo: p.family ? (FAMILY_LOGO[p.family] ?? null) : null,
+      id: p.id, label, short: label, family: p.family ?? null, logo: PROVIDER_LOGO[p.id] ?? (p.family ? (FAMILY_LOGO[p.family] ?? null) : null),
       bills: p.billing === 'usd' ? 'dollars' : (p.billing ?? null),
       how: `${label} ran this through its API with the app's own agent loop. Cost is ${p.costSource === 'reported' ? 'reported by the provider' : 'computed from the configured rates'}.`,
       legacy: false, unknown: false, model, loopVersion, text: [label, ...tail].join(' · '),

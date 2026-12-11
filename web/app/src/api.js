@@ -99,8 +99,6 @@ export const api = {
   versions: (fresh = false) => req(`/api/versions${fresh ? '?fresh=1' : ''}`),
   libraryRoot: () => req('/api/library-root'),
   setLibraryRoot: (root, { init = false } = {}) => req('/api/library-root', { method: 'PUT', body: JSON.stringify({ root, init }) }),
-  workspaceRoot: () => req('/api/workspace-root'),
-  setWorkspaceRoot: (root) => req('/api/workspace-root', { method: 'PUT', body: JSON.stringify({ root }) }),
   usage: (w = '30d', period = 'month', provider = 'all') =>
     req(`/api/usage?window=${w}&period=${encodeURIComponent(period)}&provider=${encodeURIComponent(provider)}`),
   schedules: () => req('/api/schedules'),

@@ -1,65 +1,25 @@
 /**
- * workspace-root.test.mjs — the root folder setting: defaults to ~, stores paths inside the home
- * folder as ~/..., refuses folders that do not exist, and falls back to ~ if the saved one is gone.
+ * workspace-root.test.mjs — there is no Root folder setting any more: the base folder is the home
+ * folder, unless METASKILLS_WORKSPACE_ROOT (tests, sandboxes) says otherwise. The old module
+ * exports and the /api/workspace-root route are gone.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { workspaceRoot, describeWorkspaceRoot, setWorkspaceRoot, storedWorkspaceRoot, WorkspaceRootError } from '../../tooling/workspace-root.mjs';
+import { workspaceRoot } from '../../tooling/workspace-root.mjs';
+import * as mod from '../../tooling/workspace-root.mjs';
 
-function sandbox(t) {
-  const base = mkdtempSync(join(tmpdir(), 'wsroot-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
-  const home = join(base, 'home');
-  const root = join(base, 'devtools');
-  mkdirSync(join(home, 'code'), { recursive: true });
-  mkdirSync(root);
-  return { base, home, root, env: {} };
-}
-
-test('defaults to the home folder with nothing saved', (t) => {
-  const s = sandbox(t);
-  assert.equal(storedWorkspaceRoot(s), '~');
-  assert.equal(workspaceRoot(s), s.home);
-  assert.equal(describeWorkspaceRoot(s).isHome, true);
+test('the base folder is the home folder', () => {
+  assert.equal(workspaceRoot({ env: {}, home: '/home/someone' }), '/home/someone');
 });
 
-test('a folder inside home is saved as ~/..., so the setting reads the same on another machine', (t) => {
-  const s = sandbox(t);
-  const out = setWorkspaceRoot(join(s.home, 'code'), s);
-  assert.equal(out.stored, '~/code');
-  assert.deepEqual(JSON.parse(readFileSync(join(s.root, '.ai-shared/personal/workspace.json'), 'utf8')), { root: '~/code' });
-  assert.equal(workspaceRoot(s), join(s.home, 'code'));
-  assert.equal(setWorkspaceRoot('~', s).stored, '~');
+test('METASKILLS_WORKSPACE_ROOT wins, and ~ in it expands to the home folder', () => {
+  assert.equal(workspaceRoot({ env: { METASKILLS_WORKSPACE_ROOT: '/srv/sandbox' }, home: '/home/someone' }), '/srv/sandbox');
+  assert.equal(workspaceRoot({ env: { METASKILLS_WORKSPACE_ROOT: '~/code' }, home: '/home/someone' }), '/home/someone/code');
 });
 
-test('a folder outside home is saved as its absolute path', (t) => {
-  const s = sandbox(t);
-  const outside = join(s.base, 'work');
-  mkdirSync(outside);
-  assert.equal(setWorkspaceRoot(outside, s).stored, outside);
-  assert.equal(workspaceRoot(s), outside);
-});
-
-test('a missing or relative folder is refused, and a saved folder that disappears falls back to ~', (t) => {
-  const s = sandbox(t);
-  assert.throws(() => setWorkspaceRoot(join(s.home, 'nope'), s), (e) => e instanceof WorkspaceRootError && e.status === 404);
-  assert.throws(() => setWorkspaceRoot('relative/dir', s), WorkspaceRootError);
-  const gone = join(s.home, 'gone');
-  mkdirSync(gone);
-  setWorkspaceRoot(gone, s);
-  rmSync(gone, { recursive: true });
-  assert.equal(workspaceRoot(s), s.home);
-  assert.equal(describeWorkspaceRoot(s).missing, true);
-});
-
-test('METASKILLS_WORKSPACE_ROOT wins over the saved setting', (t) => {
-  const s = sandbox(t);
-  setWorkspaceRoot(join(s.home, 'code'), s);
-  const env = { METASKILLS_WORKSPACE_ROOT: s.base };
-  assert.equal(workspaceRoot({ ...s, env }), s.base);
-  assert.equal(describeWorkspaceRoot({ ...s, env }).overridden, true);
+test('nothing is stored or settable any more', () => {
+  for (const gone of ['describeWorkspaceRoot', 'setWorkspaceRoot', 'storedWorkspaceRoot', 'WorkspaceRootError']) {
+    assert.equal(gone in mod, false, `${gone} is removed`);
+  }
 });

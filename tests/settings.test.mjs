@@ -92,14 +92,12 @@ test('describeSettings reports every settable field with its help text', (t) => 
       'authoring.byHarness.claude-code.effort', 'authoring.byHarness.claude-code.model',
       'authoring.byHarness.kiro-cli.effort', 'authoring.byHarness.kiro-cli.model',
       'authoring.monthlyTokenBudget', 'authoring.provider',
-      // Writable over HTTP deliberately: a boolean that turns repo READ access on or off for
-      // authoring. Worst case of abuse is toggling whether a local-harness draft may read the
-      // source repos — read-only either way, no spend, and every draft still goes through a human.
-      'authoring.repoAccess',
       // Writable over HTTP deliberately: per-harness monthly budgets. They only set the bars the
       // usage card draws; nothing reads them to start or stop spending, so the worst case of abuse
       // is a misleading bar.
       'budgets.claude-code.monthlyUsd', 'budgets.kiro-cli.monthlyCredits',
+      // The combined dollar cap across every provider (0 = no cap). Same reasoning: it only bounds spend.
+      'budgets.totalMonthlyUsd',
       // Same reasoning, per registry provider: dollars per month for anthropic, gemini and openrouter.
       'budgets.anthropic.monthlyUsd', 'budgets.gemini.monthlyUsd', 'budgets.openrouter.monthlyUsd',
       // Writable over HTTP deliberately: the blob-guard strategy is meant to be switched from the
@@ -309,4 +307,20 @@ test('PATCH /api/secrets sets the API key live; neither response nor audit recor
 
   await patch({ ANTHROPIC_API_KEY: null });
   assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.keySet.anthropic, false, 'health is not stale after a clear');
+});
+
+test('budgets.totalMonthlyUsd is settable: a number >= 0, 0 means no cap, and the next getConfig() sees it', (t) => {
+  isolateConfig(t);
+  patchConfigOverride({ 'budgets.totalMonthlyUsd': 25.5 });
+  assert.equal(getConfig().budgets.totalMonthlyUsd, 25.5);
+  patchConfigOverride({ 'budgets.totalMonthlyUsd': 0 });
+  assert.equal(getConfig().budgets.totalMonthlyUsd, 0);
+  assert.throws(() => patchConfigOverride({ 'budgets.totalMonthlyUsd': -1 }), ConfigWriteError);
+  assert.throws(() => patchConfigOverride({ 'budgets.totalMonthlyUsd': 'lots' }), ConfigWriteError);
+});
+
+test('authoring.repoAccess is no longer a setting', (t) => {
+  isolateConfig(t);
+  assert.throws(() => patchConfigOverride({ 'authoring.repoAccess': false }), ConfigWriteError);
+  assert.equal(Object.hasOwn(describeSettings(), 'authoring.repoAccess'), false);
 });

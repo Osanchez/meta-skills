@@ -18,11 +18,9 @@ import { captureStatus } from '../../hooks/install-hooks.mjs';
 import { recordAudit } from '../../lib/audit.mjs';
 import { describeSecrets, patchSecrets, SecretWriteError } from '../../lib/secrets.mjs';
 import { summarizeUsage } from '../../lib/usage.mjs';
-import { authoringRepoAccess } from '../../lib/repo-access.mjs';
 import { evaluationHarness } from '../../lib/config.mjs';
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, resolveJob } from '../../lib/providers/registry.mjs';
 import { collectVersions } from '../../lib/versions.mjs';
-import { describeWorkspaceRoot, setWorkspaceRoot, WorkspaceRootError } from '../../tooling/workspace-root.mjs';
 import { describeLibraryRoot, setLibraryRoot, LibraryRootError } from '../../lib/library-root.mjs';
 
 
@@ -37,28 +35,13 @@ async function payload(supervisor) {
       options: SETTABLE_SETTINGS['authoring.provider'].values,
     },
     harnesses: describeHarnesses(config),
-    workspaceRoot: describeWorkspaceRoot(),
     libraryRoot: describeLibraryRoot(),
     // Each harness's monthly budget and this month's spend against it, in that harness's unit.
     budgets: summarizeUsage({ period: 'month' }).budgets,
-    // The combined dollar cap across the API and Claude Code (budgets.totalMonthlyUsd); shown read-only.
+    // The combined dollar cap across the API and Claude Code (budgets.totalMonthlyUsd); settable in the budgets card.
     budgetTotalMonthlyUsd: Number(config.budgets?.totalMonthlyUsd) || 0,
     // Evaluation uses the SAME harness selection as authoring — one Harness/Model/Effort card.
     evaluation: { harness: evaluationHarness(config), inheritsAuthoring: true },
-    // What the authoring model can READ. Resolved live, so a repo that has been moved shows up as
-    // missing with the path that was configured — the "aware of the locations in case they move"
-    // half of this feature, surfaced rather than left to fail silently at author time.
-    repoAccess: (() => {
-      const a = authoringRepoAccess(config);
-      return {
-        enabled: a.enabled,
-        supported: a.supported,
-        provider: a.provider,
-        reason: a.reason,
-        available: a.available,
-        missing: a.missing,
-      };
-    })(),
     // Presence/expiry/last-4 only — describeSecrets never returns a value.
     secrets: describeSecrets(),
     // Configured vs actually looping: with the supervisor absent (tests constructing the app
@@ -98,20 +81,6 @@ export function registerSettingsRoutes(router, { supervisor } = {}) {
 
   /** What is installed and which version: this app, its runtime, every harness. */
   router.get('/api/versions', async (req, res, { query }) => sendJson(res, 200, await collectVersions({ fresh: query.fresh === '1' })));
-
-  /** The root folder: where repos are looked for and where "every project" skill installs go. */
-  router.get('/api/workspace-root', async (req, res) => sendJson(res, 200, describeWorkspaceRoot()));
-  router.put('/api/workspace-root', async (req, res) => {
-    const body = await readJsonBody(req).catch(() => ({}));
-    try {
-      const out = setWorkspaceRoot(body?.root);
-      recordAudit('workspace-root-set', { root: out.stored });
-      sendJson(res, 200, out);
-    } catch (err) {
-      if (err instanceof WorkspaceRootError) { sendJson(res, err.status, { error: err.message }); return; }
-      throw err;
-    }
-  });
 
   /** The skill library: the git repo whose .ai-shared/ the hub reads and commits approved skills to.
    *  Saved here, applied on the next start (every path derives from it). */

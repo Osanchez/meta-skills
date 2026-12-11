@@ -206,9 +206,9 @@ export function removeRepo(key, { root = REPO_ROOT } = {}) {
 }
 
 /**
- * The folders inside `path`, for picking a folder. Confined to the home folder and the root folder
- * (Settings): a picker has no reason to list the rest of the filesystem. Hidden folders are
- * skipped. With no path it starts at the root folder.
+ * The folders inside `path`, for picking a folder. Confined to the home folder
+ * (or the sandbox base folder): a picker has no reason to list the rest of the filesystem. Hidden folders are
+ * skipped. With no path it starts at the home folder.
  */
 export function browseDirs(path, { home = homedir(), root = REPO_ROOT, env = process.env } = {}) {
   const realHome = realpathSync(home);
@@ -216,7 +216,7 @@ export function browseDirs(path, { home = homedir(), root = REPO_ROOT, env = pro
   const realRoot = realpathSync(start);
   const target = realpathSync(checkRepoDir(path || start, home));
   const inside = (base) => target === base || target.startsWith(base + sep);
-  if (!inside(realHome) && !inside(realRoot)) throw new RepoSettingsError('browsing is limited to your home folder and root folder', 403);
+  if (!inside(realHome) && !inside(realRoot)) throw new RepoSettingsError('browsing is limited to your home folder', 403);
   const top = inside(realHome) ? realHome : realRoot;
   const entries = [];
   for (const e of readdirSync(target, { withFileTypes: true })) {

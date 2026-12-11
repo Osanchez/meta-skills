@@ -191,3 +191,5 @@ library, so a test run never touches your real library or state.
 ## License
 
 GPL-3.0-only. See the `LICENSE` file.
+
+The Gemini and OpenRouter logos in `web/app/public/img` come from [Simple Icons](https://simpleicons.org) (CC0 1.0).

@@ -162,8 +162,7 @@
         "outputPer1M": 15.0
       }
     },
-    "requestTimeoutSeconds": 120,
-    "repoAccess": true
+    "requestTimeoutSeconds": 120
   },
   "gates": {
     "passingScore": 85,

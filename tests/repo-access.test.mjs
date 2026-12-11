@@ -42,11 +42,10 @@ test('authoringRepoAccess: a provider that is not a local CLI is unsupported wit
   assert.deepEqual(a.available, []);
 });
 
-test('authoringRepoAccess: the toggle off disables it even on a supported harness', () => {
+test('authoringRepoAccess: there is no on/off setting, a stored authoring.repoAccess=false changes nothing', () => {
   const a = authoringRepoAccess({ authoring: { repoAccess: false } }, 'claude-code');
-  assert.equal(a.enabled, false);
-  assert.deepEqual(a.available, []);
-  assert.match(a.reason, /disabled/);
+  assert.equal(a.enabled, true);
+  assert.deepEqual(a, authoringRepoAccess({ authoring: {} }, 'claude-code'));
 });
 
 test('readableRepos: every repo on the Repositories list that is found, added ones included', () => {

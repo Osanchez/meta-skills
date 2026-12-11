@@ -61,8 +61,8 @@ export class InstallError extends Error {
 }
 
 /**
- * The folder "every project" skill installs go under: the root folder from Settings (default ~,
- * see workspace-root.mjs). METASKILLS_INSTALL_HOME overrides it (tests, sandboxes).
+ * The folder "every project" skill installs go under: the home folder (see
+ * workspace-root.mjs). METASKILLS_INSTALL_HOME overrides it (tests, sandboxes).
  */
 export function installHome() {
   // A test that reaches this without a sandbox would install into (and prune) the developer's real

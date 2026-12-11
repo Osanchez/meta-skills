@@ -6,56 +6,8 @@ import { FolderPicker } from './RepoSettings.jsx';
 import { formatTimestamp } from '../time.js';
 
 /**
- * Two per-machine cards for Settings: the root folder (where repos live and where "every project"
- * skills install), and the versions of everything the hub runs on or talks to.
+ * Per-machine cards for Settings: the library folder, and the versions of everything the hub runs on or talks to.
  */
-
-export function RootFolderCard({ onChanged }) {
-  const { data, loading, error, reload } = useApi(() => api.workspaceRoot(), []);
-  const [draft, setDraft] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  if (!data && loading) return <Card><Loading label="Reading the root folder…" /></Card>;
-  if (!data && error) return <Card><ErrorNote error={error} /></Card>;
-  const value = draft ?? data.stored;
-  const save = async (root) => {
-    setBusy(true); setErr('');
-    try { await api.setWorkspaceRoot(root); setDraft(null); reload(); onChanged?.(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  const changed = draft !== null && draft.trim() !== data.stored;
-  return (
-    <Card>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionTitle info="A personal setting, saved in the library's .ai-shared/personal/workspace.json. The default is ~, your home folder, on any machine.">Root folder</SectionTitle>
-        {data.isHome ? <Pill tone="muted">home folder</Pill> : <Pill tone="accent">custom</Pill>}
-      </div>
-      <p className="mt-2 text-sm text-muted">The folder your repos live in. It is used in two places:</p>
-      <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-muted">
-        <li>A repo without a saved location is looked for at <code className="text-ink">{data.path}/&lt;repo name&gt;</code>.</li>
-        <li>Skills installed for "every project" go in <code className="text-ink">{data.path}/.claude/skills</code> and the matching folder for each harness.</li>
-      </ul>
-      {!data.isHome ? (
-        <p className="mt-2 rounded-lg border border-hair-strong bg-warn-soft p-2 text-[11px] text-warn">
-          Harnesses read skills from your home folder or from the folder you start them in. Skills installed
-          here are used when you start an agent in <code>{data.path}</code>. MCP servers and mods are always
-          registered in your home folder, because that is the only place harnesses read them from.
-        </p>
-      ) : null}
-      {data.missing ? <p className="mt-2 text-[11px] text-warn">The saved folder ({data.stored}) no longer exists, so your home folder is used.</p> : null}
-      {data.overridden ? <p className="mt-2 text-[11px] text-warn">METASKILLS_WORKSPACE_ROOT is set in the environment, so it wins over what is saved here.</p> : null}
-
-      <div className="mt-3"><FolderPicker value={value} onChange={setDraft} /></div>
-      {err ? <div className="mt-2 text-xs text-bad">{err}</div> : null}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] text-muted">Skills already installed under the old folder stay where they are.</span>
-        <div className="flex gap-2">
-          {!data.isHome || data.stored !== '~' ? <button className="btn" disabled={busy} onClick={() => save('~')}>Use home folder</button> : null}
-          <button className="btn btn-primary" disabled={busy || !changed} onClick={() => save(value)}>{busy ? 'Saving…' : 'Save'}</button>
-        </div>
-      </div>
-    </Card>
-  );
-}
 
 function LibraryFacts({ lib }) {
   return (

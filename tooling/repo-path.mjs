@@ -10,7 +10,7 @@
  *   3. `repos.local.conf`   (gitignored; this machine's paths)
  *   4. `repos.conf`         (checked in; default paths)
  *   5. `root:` in `.ai-shared/context/repos.yaml`
- *   6. the convention `<workspace root folder>/<name>`
+ *   6. the convention `<home folder>/<name>`
  *
  *   node scripts/repo-path.mjs web-app          -> /home/you/web-app   (exit 1 if not found)
  *   node scripts/repo-path.mjs --all             -> every repo, resolved
@@ -119,7 +119,7 @@ export function candidates(name, { root = REPO_ROOT, env = process.env } = {}) {
     explicit(fromMap(localConf, 'repos.local.conf')),
     fromMap(conf, 'repos.conf'),
     fromMap(yaml, '.ai-shared/context/repos.yaml'),
-    { path: join(workspaceRoot({ root, env }), canon), source: 'convention <root folder>/<name>', alias: canon },
+    { path: join(workspaceRoot({ root, env }), canon), source: 'convention <home folder>/<name>', alias: canon },
   ].filter(Boolean);
 }
 

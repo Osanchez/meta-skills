@@ -128,41 +128,6 @@ const STATUS = {
   moved: { tone: 'bad', label: 'folder gone' },
 };
 
-/**
- * Whether skill authoring may READ the repos below. Every repo on this list that is found is in
- * scope — adding a repo here is the consent; there is no second list. Lives on this card because it
- * is a question about these repos.
- */
-function AuthoringReadToggle({ settings, reloadSettings, readable }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState('');
-  if (!settings) return null;
-  const ra = settings.repoAccess || {};
-  const on = settings.settings?.['authoring.repoAccess']?.value !== false;
-  const toggle = async (value) => {
-    setBusy(true); setErr('');
-    try { await api.updateSettings({ 'authoring.repoAccess': value }); reloadSettings?.(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  return (
-    <div className="mt-3 rounded-lg border border-hair p-3">
-      <label className="flex items-start gap-2.5 text-sm">
-        <input type="checkbox" checked={on} disabled={busy} onChange={(e) => toggle(e.target.checked)} />
-        <span>
-          <span className="text-ink">Let skill authoring read these repos</span>
-          <span className="block text-xs text-muted">
-            Lets a draft be checked against the real code. It can only read and search files. It never
-            runs commands or edits anything. {on ? `${readable} found repo${readable === 1 ? '' : 's'} can be read.` : 'Off: authoring only uses the session transcript.'}
-          </span>
-        </span>
-      </label>
-      {on && ra.enabled && !ra.supported ? (
-        <p className="mt-2 text-[11px] text-warn">The selected harness has no filesystem, so it can't read any repo. Switch to Claude Code or Kiro to use this.</p>
-      ) : null}
-      {err ? <p className="mt-2 text-[11px] text-bad">{err}</p> : null}
-    </div>
-  );
-}
-
 function repoColumns({ setEditing, act }) {
   return [
     {
@@ -214,7 +179,7 @@ function repoColumns({ setEditing, act }) {
   ];
 }
 
-export function RepositoriesCard({ settings, reloadSettings }) {
+export function RepositoriesCard({ reloadSettings }) {
   const { data, loading, error, reload } = useApi(() => api.repos(), []);
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(false);
@@ -228,12 +193,10 @@ export function RepositoriesCard({ settings, reloadSettings }) {
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <SectionTitle info="The hub looks for each repo in this order: your personal env file, repos.local.conf, repos.conf, repos.yaml, then ~/<name>. If it can't find a repo, nothing can be installed into it and authoring can't read it.">Repositories</SectionTitle>
+        <SectionTitle info="The hub looks for each repo in this order: your personal env file, repos.local.conf, repos.conf, repos.yaml, then ~/<name>. If it can't find a repo, nothing can be installed into it.">Repositories</SectionTitle>
         <button className="btn btn-primary" onClick={() => setAdding(true)}>Add repo</button>
       </div>
-      <p className="mt-1 text-sm text-muted">Where your repos are on this machine. Skills and workflows install into these, and authoring reads them.</p>
-
-      <AuthoringReadToggle settings={settings} reloadSettings={() => { reloadSettings?.(); }} readable={repos.filter((r) => r.status === 'found').length} />
+      <p className="mt-1 text-sm text-muted">Where your repos are on this machine. Skills and workflows install into these.</p>
 
       {problems.length ? (
         <div className="mt-3 rounded-lg border border-hair-strong bg-warn-soft p-3 text-xs text-warn">
