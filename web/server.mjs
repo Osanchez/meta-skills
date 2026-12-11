@@ -32,6 +32,7 @@ import { registerEvalRoutes } from './routes/evals.mjs';
 import { registerTier3Routes } from './routes/tier3.mjs';
 import { registerClaimRoutes } from './routes/claims.mjs';
 import { registerEvalQueueRoutes } from './routes/eval-queue.mjs';
+import { registerProviderRoutes } from './routes/providers.mjs';
 import { registerAtlasRoutes } from './routes/atlas.mjs';
 import { registerDashboardRoutes } from './routes/dashboard.mjs';
 import { registerTableLayoutRoutes } from './routes/table-layouts.mjs';
@@ -76,6 +77,7 @@ export function createApp(config = getConfig(), { supervisor = null } = {}) {
   registerTier3Routes(router, { sseHub });
   registerEvalQueueRoutes(router, { sseHub });
   registerAtlasRoutes(router);
+  registerProviderRoutes(router);
 
   const server = createServer(async (req, res) => {
     const hostOk = isAllowedHost(req.headers.host);

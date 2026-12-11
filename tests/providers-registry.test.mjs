@@ -1,0 +1,97 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createRouter } from '../web/router.mjs';
+import { registerProviderRoutes } from '../web/routes/providers.mjs';
+import { PROVIDERS, canonicalProviderId, describeRunner, modelsFor, defaultsForJob, ratesFor, modelFamily } from '../lib/providers/registry.mjs';
+import { modelFamily as judgeFamily } from '../lib/judge.mjs';
+
+test('legacy table', () => {
+  assert.deepEqual(describeRunner('claude-code'), { label: 'Claude Code (legacy)', short: 'Claude Code', family: 'anthropic', billing: 'usd', legacy: true, unknown: false });
+  const k = describeRunner('kiro-cli', 'gpt-5.6-luna');
+  assert.equal(k.label, 'Kiro (legacy)'); assert.equal(k.billing, 'credits'); assert.equal(k.family, 'openai'); assert.equal(k.legacy, true);
+  assert.equal(describeRunner('kiro-cli', 'auto').family, null);
+  for (const v of ['unknown-harness', null, undefined]) {
+    const d = describeRunner(v);
+    assert.equal(d.label, 'Engine unknown'); assert.equal(d.family, null); assert.equal(d.billing, null); assert.equal(d.unknown, true);
+  }
+  const o = describeRunner('mystery');
+  assert.equal(o.label, 'mystery'); assert.equal(o.unknown, true); assert.equal(o.legacy, false);
+});
+
+test('api is an alias of anthropic', () => {
+  assert.equal(canonicalProviderId('api'), 'anthropic');
+  for (const id of ['anthropic', 'gemini', 'openrouter', 'claude-code', 'zzz']) assert.equal(canonicalProviderId(id), id);
+  assert.deepEqual(describeRunner('api'), describeRunner('anthropic'));
+  assert.equal(describeRunner('api').family, 'anthropic');
+  assert.equal(describeRunner('openrouter', 'google/gemini-4-neon').family, 'google');
+});
+
+test('never throws on garbage', () => {
+  const junk = [{}, [], 42, Symbol('x'), () => 1, '__proto__', 'constructor', NaN, true];
+  for (const j of junk) {
+    assert.doesNotThrow(() => describeRunner(j, j));
+    assert.doesNotThrow(() => canonicalProviderId(j));
+    assert.doesNotThrow(() => modelsFor(j, j));
+    assert.doesNotThrow(() => ratesFor(j, j, j));
+  }
+  assert.equal(describeRunner('constructor').unknown, true);
+});
+
+test('modelFamily is shared with judge', () => {
+  assert.equal(judgeFamily, modelFamily);
+  assert.equal(modelFamily('google/gemini-4-neon'), 'google');
+});
+
+test('rates lookup, config override', () => {
+  assert.deepEqual(ratesFor('anthropic', 'claude-opus-5-5'), { input: 4, output: 20, cacheRead: 0.2 });
+  assert.equal(ratesFor('api', 'claude-haiku-5-5').output, 0.5);
+  assert.equal(ratesFor('gemini', 'gemini-3.5-flash-lite').cacheRead, 0.03);
+  assert.equal(ratesFor('anthropic', 'nope'), null);
+  assert.equal(ratesFor('openrouter', 'x/y'), null);
+  assert.equal(ratesFor('anthropic', 'claude-opus-5-5', { providers: { anthropic: { rates: { 'claude-opus-5-5': { input: 1, output: 2 } } } } }).input, 1);
+  const cfg = { providers: { openrouter: { models: [{ id: 'openai/gpt-x', tools: false, rates: { input: 1, output: 2 } }] } } };
+  assert.equal(modelsFor('openrouter', cfg)[0].family, 'openai');
+  assert.equal(modelsFor('openrouter', cfg)[0].tools, false);
+  assert.deepEqual(ratesFor('openrouter', 'openai/gpt-x', cfg), { input: 1, output: 2 });
+  assert.equal(modelsFor('openrouter').length, 0);
+});
+
+test('job defaults', () => {
+  assert.deepEqual(defaultsForJob('author'), { provider: 'anthropic', model: 'claude-opus-5-5' });
+  assert.equal(defaultsForJob('judge').model, 'claude-sonnet-5-5');
+  assert.equal(defaultsForJob('atlas').model, 'claude-haiku-5-5');
+  assert.equal(defaultsForJob('agent').model, 'claude-sonnet-5-5');
+  assert.equal(PROVIDERS.gemini.jobDefaults.agent, 'gemini-4-hydrogen');
+  assert.equal(PROVIDERS.gemini.jobDefaults.summaries, 'gemini-3.5-flash-lite');
+  assert.deepEqual(PROVIDERS.openrouter.jobDefaults, {});
+});
+
+test('GET /api/providers returns no secret values', async (t) => {
+  const saved = { a: process.env.ANTHROPIC_API_KEY, g: process.env.GEMINI_API_KEY, o: process.env.OPENROUTER_API_KEY };
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-SECRETVALUE123';
+  process.env.GEMINI_API_KEY = 'AIzaSECRETVALUE456';
+  delete process.env.OPENROUTER_API_KEY;
+  t.after(() => {
+    for (const [k, v] of [['ANTHROPIC_API_KEY', saved.a], ['GEMINI_API_KEY', saved.g], ['OPENROUTER_API_KEY', saved.o]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  const router = createRouter();
+  registerProviderRoutes(router);
+  const server = createServer(async (req, res) => { if (!(await router.handle(req, res))) { res.writeHead(404); res.end(); } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/providers`);
+  const text = await res.text();
+  assert.equal(res.status, 200);
+  assert.ok(!text.includes('SECRETVALUE'));
+  const body = JSON.parse(text);
+  const by = Object.fromEntries(body.providers.map((p) => [p.id, p]));
+  assert.equal(by.anthropic.keySet, true);
+  assert.equal(by.gemini.keySet, true);
+  assert.equal(by.openrouter.keySet, false);
+  assert.equal(by.anthropic.models.length, 3);
+  assert.equal(by.anthropic.jobDefaults.author, 'claude-opus-5-5');
+  assert.equal(body.defaultProvider, 'anthropic');
+});
