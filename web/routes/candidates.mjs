@@ -614,7 +614,7 @@ export function registerCandidateRoutes(router, { sseHub }) {
     if (sseHub?.isRunning(`authoring:${candidate.id}`)) throw new HttpError(409, 'Auto-fix is running on this draft. Wait for it to finish.');
 
     const { getConfig } = await import('../../lib/config.mjs');
-    const { requestTimeoutMs } = await import('../../lib/claude-code.mjs');
+    const { requestTimeoutMs } = await import('../../lib/providers/progress.mjs');
     const config = getConfig();
     sseHub?.begin(topic);
     sseHub?.publish(topic, 'started', {
@@ -743,7 +743,7 @@ export function registerCandidateRoutes(router, { sseHub }) {
     if (sseHub?.isRunning(`chat:${candidate.id}`)) throw new HttpError(409, 'The workspace agent is writing to this draft. Wait for it to finish.');
 
     const { getConfig } = await import('../../lib/config.mjs');
-    const { requestTimeoutMs } = await import('../../lib/claude-code.mjs');
+    const { requestTimeoutMs } = await import('../../lib/providers/progress.mjs');
     const config = getConfig();
     sseHub?.begin(topic);
     // `started` carries the limit, so the page can show "0:18 / 2:00" and knows when a run that

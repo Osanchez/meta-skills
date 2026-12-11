@@ -16,8 +16,9 @@ import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { runCli } from '../lib/cli-run.mjs';
 import {
-  parseStreamResult, claudeEventToProgress, buildClaudeArgs, chatCompletion as claudeChat,
+  buildClaudeArgs, chatCompletion as claudeChat,
 } from '../lib/claude-code.mjs';
+import { parseStreamResult, claudeEventToProgress } from '../lib/providers/progress.mjs';
 import { chatCompletion as kiroChat } from '../lib/kiro-cli.mjs';
 import { SseHub } from '../web/sse.mjs';
 
@@ -177,7 +178,7 @@ test('a JSON reply whose file contents hold fences and raw newlines parses (real
   // Same shape as the reply that failed on verify-web-app-branch: a bare JSON object, mostly
   // escaped, but with LITERAL newlines inside the test file's string — so a real "```\n" appears
   // in the text, and the unanchored fence search returned "## Positive…" as the JSON.
-  const { extractJsonObject } = await import('../lib/claude-code.mjs');
+  const { extractJsonObject } = await import('../lib/llm-json.mjs');
   const { parseAuthorResponse, escapeControlCharsInStrings } = await import('../lib/author.mjs');
   const testFile = "---\nname: t\n---\n## Expect\n```yaml\nforbidden: []\n```\n\n## Positive\n\n### report.md\n```markdown\nok\n```\n";
   const reply = `{"files":[{"path":"SKILL.md","content":"---\\nname: t\\n---\\nbody"},{"path":"tests/t.example.md","content":"${testFile}"}]}`;
