@@ -61,6 +61,8 @@
     "@anthropic-ai/sdk": "^1.20.0",
     "@aws-sdk/client-dynamodb": "^3.700.0",
     "@aws-sdk/lib-dynamodb": "^3.700.0",
-    "@huggingface/transformers": "^4.2.0"
+    "@google/genai": "^3.9.0",
+    "@huggingface/transformers": "^4.2.0",
+    "openai": "^7.73.0"
   }
 }
