@@ -299,3 +299,12 @@ test('similarity() and similarityDetail() cannot drift — one is the other\'s s
   const b = motif({ writeFiles: ['x/z.py'], verificationSink: ['pytest'], transitions: { 'explore>patch': 1 } });
   assert.equal(similarity(a, b), similarityDetail(a, b).score);
 });
+
+test('unittest runs reach the verification sink, normalised like pytest', () => {
+  const mk = (id, cmd) => profileSession(session(id, { steps: [bash('grep -rn x svc/'), write('/w/svc/a.py'), bash(cmd)] }));
+  for (const cmd of [
+    'cd docs/benchmark/xl/fixture/service && python3 -m unittest discover -s tests',
+    'python -m unittest tests.test_x', 'python3.11 -m unittest',
+  ]) assert.deepEqual(mk('s', cmd).verificationSink, ['unittest'], cmd);
+  assert.deepEqual(mk('s', 'pytest tests/a.py').verificationSink, ['pytest <target>']);
+});

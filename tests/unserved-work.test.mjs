@@ -242,6 +242,7 @@ test('a test runner counts only in PROGRAM position, never inside a heredoc', ()
   assert.equal(runsProductRunner('podman exec app-tools python3.11 -m pytest tests/'), true);
   assert.equal(runsProductRunner('npx vitest run Foo.spec.js'), true);
   assert.equal(runsProductRunner('go test ./...'), true);
+  assert.equal(runsProductRunner('cd docs/x && python3 -m unittest discover -s tests'), true);
 
   // Merely NAMING a runner is not running one.
   assert.equal(runsProductRunner('grep -rn pytest lib/'), false);

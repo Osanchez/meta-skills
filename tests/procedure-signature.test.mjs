@@ -623,3 +623,10 @@ test('a window with no Skill step carries an empty skill list, never undefined',
   assert.deepEqual(w.skills, []);
   assert.deepEqual(signatureOf(w).skills, []);
 });
+
+test('sinkFamily treats python -m unittest (demo command included) as one runner family', () => {
+  assert.equal(sinkFamily('unittest'), 'unittest');
+  assert.equal(sinkFamily('unittest <target>'), 'unittest');
+  assert.equal(sinkFamily('cd docs/benchmark/xl/fixture/service && python3 -m unittest discover -s tests'), 'unittest');
+  assert.equal(sinkFamily('python3.11 -m unittest'), 'unittest');
+});

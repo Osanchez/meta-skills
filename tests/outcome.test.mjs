@@ -78,3 +78,10 @@ test('inSessionOutcome takes the LAST verdict — run, fail, fix, pass is a succ
   assert.equal(inSessionOutcome({ steps: [step('ls', 'nothing')] }), 'unknown', 'no test command at all');
   assert.equal(inSessionOutcome({ steps: [step('node --test x', '..... [100%]')] }), 'unknown', 'ran tests, said nothing conclusive');
 });
+
+test('inSessionOutcome reads a python -m unittest run after a cd prefix, like pytest', () => {
+  const cmd = 'cd docs/benchmark/xl/fixture/service && python3 -m unittest discover -s tests';
+  const ran = (stderr) => sessionWith([{ tool_name: 'Bash', tool_input: { command: cmd }, tool_response: { stdout: '', stderr } }]);
+  assert.equal(inSessionOutcome(ran('..\n----\nRan 2 tests in 0.001s\n\nOK\n')), 'success');
+  assert.equal(inSessionOutcome(ran('F.\nRan 2 tests in 0.002s\n\nFAILED (failures=1)\n')), 'failure');
+});

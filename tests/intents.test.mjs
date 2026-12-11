@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INTENTS, verbIntent, stepIntent, collapseIntents, segmentSubgoals, sessionEnvelope, eligibility, SUBGOALS,
+  isVerificationTarget, INTENTS, verbIntent, stepIntent, collapseIntents, segmentSubgoals, sessionEnvelope, eligibility, SUBGOALS,
 } from '../lib/intents.mjs';
 import { commandVerbs } from '../lib/cluster-evidence.mjs';
 
@@ -102,4 +102,10 @@ test('exploration after a failed verify is typed as diagnosis, and recovery is d
   }, deps);
   assert.ok(env.subgoalPath.includes(SUBGOALS.DIAGNOSE), 'the post-failure look is diagnosis, not exploration');
   assert.equal(env.recovered, true);
+});
+
+test('unittest is a test runner like pytest, so `python3 -m unittest discover` is a verification', () => {
+  assert.equal(verbIntent('unittest'), INTENTS.TEST);
+  assert.equal(isVerificationTarget('unittest'), true);
+  assert.equal(isVerificationTarget('python3 -m unittest discover -s tests'), true);
 });

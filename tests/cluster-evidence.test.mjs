@@ -175,3 +175,10 @@ test('the headline falls back to the ticket title, then the blurb, when no promp
   const bare = session({ id: 'ev-b', commands: ['podman exec web-app-dev python manage.py migrate'] });
   assert.ok(evidenceFor([bare]).headline.length > 0);
 });
+
+test('python -m unittest is read as the unittest verb in every spelling', () => {
+  for (const c of ['python -m unittest', 'python3 -m unittest discover -s tests', 'python3.11 -m unittest tests.test_x']) {
+    assert.deepEqual(commandVerbs(c), ['unittest'], c);
+  }
+  assert.deepEqual(commandVerbs('cd docs/benchmark/xl/fixture/service && python3 -m unittest discover -s tests'), ['unittest']);
+});

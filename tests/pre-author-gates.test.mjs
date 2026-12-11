@@ -6,6 +6,7 @@ import {
   MIN_SUPPORT, MIN_DISTINCT_DAYS, REQUIRE_DISTINCT_DAYS, MIN_PROMPT_COHESION, MIN_PROMPT_OVERLAP, HARD_BLOCK_DAYS_AT_SUPPORT,
 } from '../lib/pre-author-gates.mjs';
 import { DEFAULTS as REJECTION_DEFAULTS } from '../lib/rejections.mjs';
+import { profileSession } from '../lib/cluster-intent.mjs';
 
 /**
  * Every test injects `findOverlaps`. The real one reads the installed skill corpus off disk, so a
@@ -622,4 +623,25 @@ test('a real sink clears it, and the detail says how many sessions actually ran 
   const r = gates(cluster(twoDayPair(), { verificationSink: ['pytest <target>'] }));
   assert.equal(checkFor(r, 'no-verification-sink').pass, true);
   assert.match(checkFor(r, 'no-verification-sink').detail, /pytest <target>/);
+});
+
+test('sessions whose only verification is `python3 -m unittest discover -s tests` clear no-verification-sink', () => {
+  const ts = new Date().toISOString();
+  const step = (command) => ({ ts, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout: '', stderr: '' } });
+  const profiles = ['u1', 'u2', 'u3'].map((id) => profileSession({
+    sessionId: id, repoName: 'service', outcome: 'success', startedAt: ts, finalizedAt: ts, stepCount: 3,
+    steps: [
+      step('grep -rn handler service/'),
+      { ts, tool_name: 'Write', tool_input: { file_path: '/w/service/app.py' } },
+      step('cd docs/benchmark/xl/fixture/service && python3 -m unittest discover -s tests'),
+    ],
+  }));
+  const sinks = [...new Set(profiles.flatMap((p) => p.verificationSink))];
+  assert.deepEqual(sinks, ['unittest']);
+  const r = gates(cluster([
+    member('s-a', { day: '2026-08-21', verificationSink: profiles[0].verificationSink }),
+    member('s-b', { day: '2026-08-22', verificationSink: profiles[1].verificationSink }),
+    member('s-c', { day: '2026-08-23', verificationSink: profiles[2].verificationSink }),
+  ], { verificationSink: sinks }));
+  assert.equal(checkFor(r, 'no-verification-sink').pass, true);
 });
