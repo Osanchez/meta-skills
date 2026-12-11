@@ -12,10 +12,12 @@ import { summarizeUsage } from '../lib/usage.mjs';
 function isolateEnv(t) {
   const backup = existsSync(ENV_PATH) ? readFileSync(ENV_PATH, 'utf8') : null;
   const priorG = process.env.GH_TOKEN;
+  const priorA = process.env.ANTHROPIC_API_KEY;
   t.after(() => {
     if (backup === null) rmSync(ENV_PATH, { force: true });
     else writeFileSync(ENV_PATH, backup, { mode: 0o600 });
     if (priorG === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = priorG;
+    if (priorA === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = priorA;
     resetConfigCache();
   });
 }
@@ -80,12 +82,41 @@ test('.env is written 0600', (t) => {
   assert.equal(statSync(ENV_PATH).mode & 0o777, 0o600);
 });
 
-test('GH_TOKEN is the only managed secret, and it carries no invented expiry', (t) => {
+test('GH_TOKEN and ANTHROPIC_API_KEY are the managed secrets, and neither carries an invented expiry', (t) => {
   isolateEnv(t);
   patchSecrets({ GH_TOKEN: 'ghp_plain' });
   const d = describeSecrets();
-  assert.deepEqual(Object.keys(d), ['GH_TOKEN']);
+  assert.deepEqual(Object.keys(d), ['GH_TOKEN', 'ANTHROPIC_API_KEY']);
   assert.equal('expiresAt' in d.GH_TOKEN, false);
+  assert.equal(d.ANTHROPIC_API_KEY.label, 'Anthropic API key');
+});
+
+test('ANTHROPIC_API_KEY set and clear: writes .env 0600, updates process.env, never described with its value', (t) => {
+  isolateEnv(t);
+  const fake = 'sk-ant-api03-TESTONLY0000';
+  const d = patchSecrets({ ANTHROPIC_API_KEY: fake });
+  assert.equal(process.env.ANTHROPIC_API_KEY, fake);
+  assert.match(readFileSync(ENV_PATH, 'utf8'), /^ANTHROPIC_API_KEY=sk-ant-api03-TESTONLY0000$/m);
+  assert.equal(statSync(ENV_PATH).mode & 0o777, 0o600);
+  assert.equal(d.ANTHROPIC_API_KEY.configured, true);
+  assert.equal(d.ANTHROPIC_API_KEY.last4, '0000');
+  assert.equal(JSON.stringify(d).includes(fake), false);
+  assert.equal(JSON.stringify(describeSecrets()).includes(fake), false);
+
+  patchSecrets({ ANTHROPIC_API_KEY: null });
+  assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(/ANTHROPIC_API_KEY=/.test(readFileSync(ENV_PATH, 'utf8')), false);
+  assert.equal(describeSecrets().ANTHROPIC_API_KEY.configured, false);
+});
+
+test('a Claude Code login token (sk-ant-oat...) is refused and nothing is written', (t) => {
+  isolateEnv(t);
+  rmSync(ENV_PATH, { force: true });
+  delete process.env.ANTHROPIC_API_KEY;
+  assert.throws(() => patchSecrets({ ANTHROPIC_API_KEY: 'sk-ant-oat01-TESTONLY0000' }),
+    (e) => e instanceof SecretWriteError && /login token/i.test(e.message) && !e.message.includes('TESTONLY'));
+  assert.equal(existsSync(ENV_PATH), false, 'no .env written');
+  assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
 });
 
 // ---- usage meter ----

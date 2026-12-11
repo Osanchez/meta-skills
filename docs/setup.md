@@ -15,7 +15,7 @@ Install paths, the two-folder layout, and running as a service. For settings, se
 
 ```bash
 npm run setup
-cp .env.example .env            # set ANTHROPIC_API_KEY
+cp .env.example .env            # set ANTHROPIC_API_KEY here, or later on the Settings page (write-only)
 cd docker && ./metaskills.sh up
 ./metaskills.sh help            # status, logs, doctor, down, ...
 ```

@@ -168,6 +168,9 @@ export function registerSettingsRoutes(router, { supervisor } = {}) {
    * state/config.json), a different write path, and a strict no-read-back rule. Keeping them out
    * of the general settings patch makes it impossible for a future settings key to accidentally
    * inherit secret handling, or vice versa.
+   *
+   * No CSRF token: this is a JSON PATCH, so a cross-origin page needs a CORS preflight first, and
+   * the server never grants one. A web page therefore cannot set or clear a key from another origin.
    */
   router.patch('/api/secrets', async (req, res) => {
     const body = await readJsonBody(req);

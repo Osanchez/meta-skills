@@ -225,17 +225,17 @@ function BudgetsBlock({ settings, current, reload }) {
 
 function SecretsCard({ secrets, settings, reload }) {
   const gh = secrets.GH_TOKEN;
+  const entries = Object.entries(secrets);
   const prSpec = settings?.['delivery.openPrOnApprove'];
   const [st, save] = useSaver(reload);
   const opens = prSpec?.value === true;
   return (
     <Card>
-      <SectionTitle>GitHub</SectionTitle>
-      <p className="mt-2 text-sm text-muted">{gh?.help || 'Pushes the skill branch and opens its PR.'}</p>
-      <div className="mt-3">
-        {gh ? <SecretRow name="GH_TOKEN" s={gh} reload={reload} /> : <Empty>No GitHub token setting on this hub.</Empty>}
+      <SectionTitle>Credentials</SectionTitle>
+      <div className="mt-3 space-y-4">
+        {entries.length ? entries.map(([name, s]) => <SecretRow key={name} name={name} s={s} reload={reload} />) : <Empty>No managed credentials on this hub.</Empty>}
       </div>
-      <p className="mt-3 text-[11px] text-muted">Saved in this hub's <code>.env</code> file. The page never shows the full token.</p>
+      <p className="mt-3 text-[11px] text-muted">Saved in this hub's <code>.env</code> file. Write-only: the page never shows a value again, only whether one is set and its last four characters.</p>
       {prSpec ? (
         <div className="mt-4 border-t border-hair pt-3">
           <label className="flex cursor-pointer items-start gap-3">
@@ -269,21 +269,24 @@ function TicketPrefixRow({ spec, reload }) {
   );
 }
 function SecretRow({ name, s, reload }) {
+  // The typed value lives only in this input's state, and is wiped after a save.
   const [val, setVal] = useState('');
   const [st, save] = useSaver(reload);
   return (
     <div>
       <div className="flex items-center justify-between">
         <div><div className="text-sm text-ink">{s.label}</div>
-          <div className="text-xs text-muted">{s.configured ? `set · ending ${s.last4}` : 'not set'}</div></div>
+          <div className="text-xs text-muted">{s.configured ? `set, ends in ••••${s.last4}` : 'not set'}</div></div>
         <div className="flex items-center gap-2">
           <Pill tone={!s.configured ? 'muted' : 'ok'}>{!s.configured ? 'missing' : 'ok'}</Pill>
           <Status s={st} />
         </div>
       </div>
+      {s.help ? <p className="mt-1 text-[11px] text-muted">{s.help}</p> : null}
       <div className="mt-2 flex items-center gap-2">
-        <input className="field font-mono text-xs" type="password" placeholder={s.configured ? 'Paste a new token to replace it' : 'Paste the token'} value={val} onChange={(e) => setVal(e.target.value)} />
-        <button className="btn" disabled={!val.trim()} onClick={() => save(async () => { await api.updateSecrets({ [name]: val.trim() }); setVal(''); })}>{s.configured ? 'Replace' : 'Save'}</button>
+        <input className="field font-mono text-xs" type="password" autoComplete="off" aria-label={s.label} placeholder={s.configured ? 'Paste a new value to replace it' : 'Paste the value'} value={val} onChange={(e) => setVal(e.target.value)} />
+        <button className="btn" disabled={!val.trim()} onClick={() => save(async () => { try { await api.updateSecrets({ [name]: val.trim() }); } finally { setVal(''); } })}>{s.configured ? 'Replace' : 'Save'}</button>
+        {s.configured ? <button className="btn" onClick={() => save(async () => { await api.updateSecrets({ [name]: null }); setVal(''); })}>Clear</button> : null}
       </div>
     </div>
   );

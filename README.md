@@ -105,8 +105,9 @@ More detail: [docs/setup.md](docs/setup.md).
 
 Authoring, chat, summaries and the judge use the Anthropic API by default.
 
-- Put `ANTHROPIC_API_KEY` in `.env`. The key is read from the environment only. It is never
-  logged, never written to state and never sent to the UI.
+- Set `ANTHROPIC_API_KEY` either in `.env` or on the Settings page (write-only: it is saved to `.env`
+  and never shown again, only "set, ends in ••••" plus the last four characters). It is read from the
+  environment, and never logged, written to state or sent to the UI.
 - The key is billed to a Claude Console organization, not to a claude.ai plan. Some plans include
   claimable API credits; check your account.
 - A Claude Code login token is not an API key and will not work here.
