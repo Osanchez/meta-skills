@@ -20,7 +20,7 @@ import { describeSecrets, patchSecrets, SecretWriteError } from '../../lib/secre
 import { summarizeUsage } from '../../lib/usage.mjs';
 import { authoringRepoAccess } from '../../lib/repo-access.mjs';
 import { evaluationHarness } from '../../lib/config.mjs';
-import { HARNESSES, HARNESS_IDS, kiroModels, claudeModels, cliEfforts, resetModelCaches, harnessSettings } from '../../lib/harness.mjs';
+import { HARNESSES, HARNESS_IDS, API_MODELS, kiroModels, claudeModels, cliEfforts, resetModelCaches, harnessSettings } from '../../lib/harness.mjs';
 import { collectVersions } from '../../lib/versions.mjs';
 import { STATE_DIR } from '../../lib/paths.mjs';
 import { describeWorkspaceRoot, setWorkspaceRoot, WorkspaceRootError } from '../../tooling/workspace-root.mjs';
@@ -34,7 +34,7 @@ async function payload(supervisor, { fresh = false } = {}) {
     settings: describeSettings(config),
     capture: { installed: captureStatus().enabled },
     provider: {
-      current: config.authoring.provider ?? 'claude-code',
+      current: config.authoring.provider ?? 'api',
       options: SETTABLE_SETTINGS['authoring.provider'].values,
     },
     harnesses: await describeHarnesses(config, { fresh }),
@@ -76,7 +76,8 @@ async function describeHarnesses(config, { fresh = false } = {}) {
   // Installed-or-not comes from the versions check (each CLI asked once, in parallel, cached), so
   // this page never blocks on a CLI starting up.
   const versions = await collectVersions({ fresh });
-  const installed = (id) => versions.items.find((v) => v.id === id)?.installed ?? false;
+  // The API has no binary, so it is always selectable; the key itself is reported by /api/health.
+  const installed = (id) => id === 'api' || (versions.items.find((v) => v.id === id)?.installed ?? false);
   const [claude, kiro, claudeEfforts, kiroEfforts] = await Promise.all([
     claudeModels({ fresh, cacheDir: join(STATE_DIR, 'models') }),
     kiroModels({ fresh }),
@@ -91,7 +92,10 @@ async function describeHarnesses(config, { fresh = false } = {}) {
     let modelError = null;
     let modelOrigin = null;
     let efforts = meta.efforts;
-    if (id === 'kiro-cli') {
+    if (id === 'api') {
+      models = API_MODELS.map((m) => ({ ...m }));
+      modelOrigin = 'the Anthropic models this app is set up for (a fixed list, not fetched)';
+    } else if (id === 'kiro-cli') {
       models = kiro.models.map((m) => ({
         id: m.id, label: m.label, group: m.group,
         // Kiro publishes no $/credit rate, so the multiplier is a RELATIVE signal only.

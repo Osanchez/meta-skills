@@ -77,6 +77,7 @@ test('describeSettings reports every settable field with its help text', (t) => 
   assert.deepEqual(
     Object.keys(described).sort(),
     [
+      'authoring.byHarness.api.effort', 'authoring.byHarness.api.model',
       'authoring.byHarness.claude-code.effort', 'authoring.byHarness.claude-code.model',
       'authoring.byHarness.kiro-cli.effort', 'authoring.byHarness.kiro-cli.model',
       'authoring.monthlyTokenBudget', 'authoring.provider',
@@ -145,8 +146,11 @@ test('GET /api/settings reports capture install state and the two harnesses', as
   assert.equal('authoring.enabled' in data.settings, false, 'the authoring switch is gone');
   assert.equal('scheduler.enabled' in data.settings, false, 'the scheduler switch is gone');
   assert.equal('delivery.prMode' in data.settings, false, 'delivery mode is gone');
-  assert.deepEqual(data.provider.options, ['claude-code', 'kiro-cli']);
-  assert.deepEqual(data.harnesses.map((h) => h.id), ['claude-code', 'kiro-cli']);
+  assert.deepEqual(data.provider.options, ['api', 'claude-code', 'kiro-cli']);
+  assert.deepEqual(data.harnesses.map((h) => h.id), ['api', 'claude-code', 'kiro-cli']);
+  const api = data.harnesses.find((h) => h.id === 'api');
+  assert.equal(api.available, true);
+  assert.deepEqual(api.models.map((m) => m.id), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
   assert.equal('authoringToken' in data, false, 'no gateway token');
 });
 
@@ -184,7 +188,7 @@ test('the health route reflects a settings change without a restart', async (t) 
   t.after(() => server.close());
 
   const before = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(before.authoring.provider, 'claude-code');
+  assert.equal(before.authoring.provider, 'api');
 
   patchConfigOverride({ 'authoring.provider': 'kiro-cli' });
 

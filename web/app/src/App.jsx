@@ -51,7 +51,9 @@ function HealthDots() {
         ? 'Session capture hooks are installed — work is being recorded for the pipeline.'
         : 'Capture hooks are NOT installed, so nothing is being recorded. Run: npm run ms:capture:install'],
     ['authoring', data.authoring?.cliFound,
-      data.authoring?.cliFound
+      data.authoring?.provider === 'api'
+        ? (data.authoring.apiKeySet ? 'ANTHROPIC_API_KEY is set, so authoring can run through the Anthropic API.' : 'ANTHROPIC_API_KEY is not set, so authoring cannot run through the Anthropic API. Set it in .env.')
+        : data.authoring?.cliFound
         ? `The ${data.authoring.provider} CLI is on this machine, so authoring can run.`
         : `The ${data.authoring?.provider ?? 'selected'} CLI was not found, so authoring cannot run. Install it, or set its path in .env.`],
   ];

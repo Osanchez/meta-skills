@@ -29,6 +29,7 @@ const Status = ({ s }) => s.status === 'saving' ? <span className="text-xs text-
   : s.status === 'error' ? <span className="text-xs text-bad">{s.msg}</span> : null;
 
 const PROVIDER_HELP = {
+  api: 'Anthropic API, read from ANTHROPIC_API_KEY. Drafting, Auto-fix, chat and summaries use it, each job on the model set in the config. Cost is computed from the configured rates. It cannot read your repos while drafting; choose Claude Code for that. Agent evaluation runs still use a CLI.',
   'claude-code': 'Local Claude Code CLI. No token needed, no output cap, and it reports REAL measured dollar cost per call rather than an estimate. Used for both authoring and evaluation.',
   'kiro-cli': 'Local Kiro CLI — a different model family from Claude. Used for both authoring and evaluation. Bills in credits with no published dollar conversion, so its spend is reported in credits and never converted (and never shown as free).',
 };
@@ -87,7 +88,7 @@ function ModelPicker({ h, options, onChange }) {
 
 function HarnessCard({ settings, reload }) {
   const harnesses = settings.harnesses || [];
-  const current = settings.provider?.current ?? 'claude-code';
+  const current = settings.provider?.current ?? 'api';
   const [state, save] = useSaver(reload);
   const h = harnesses.find((x) => x.id === current);
   if (!h) return null;

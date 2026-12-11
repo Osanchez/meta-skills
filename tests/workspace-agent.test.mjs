@@ -18,6 +18,8 @@ import { candidatePath, stagingSkillDir } from '../lib/paths.mjs';
 import { snapshotStaged, restoreSnapshot } from '../lib/chat-undo.mjs';
 import { parseStreamingReply } from '../web/app/src/replyText.js';
 import { createApp } from '../web/server.mjs';
+import { patchConfigOverride, resetConfigCache } from '../lib/config.mjs';
+import { CONFIG_OVERRIDE_PATH } from '../lib/paths.mjs';
 import { randomHex } from './corpus.mjs';
 
 const SKILL = '---\nname: NAME\ndescription: d\n---\n## Procedure\n1. x\n';
@@ -114,11 +116,14 @@ test('a turn writes its files to the draft, streams, re-gates, and can be undone
   chmodSync(bin, 0o755);
   const prevBin = process.env.METASKILLS_CLAUDE_BIN;
   process.env.METASKILLS_CLAUDE_BIN = bin;
+  // This test drives the Claude Code CLI path with a stub binary; the default provider is now `api`.
+  patchConfigOverride({ 'authoring.provider': 'claude-code' });
   const { server } = createApp();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   t.after(() => {
     server.close(); rmSync(binDir, { recursive: true, force: true });
+    rmSync(CONFIG_OVERRIDE_PATH, { force: true }); resetConfigCache();
     if (prevBin === undefined) delete process.env.METASKILLS_CLAUDE_BIN; else process.env.METASKILLS_CLAUDE_BIN = prevBin;
   });
 

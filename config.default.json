@@ -85,14 +85,49 @@
     "failureRateThreshold": 0.5
   },
   "authoring": {
-    "_providerNote": "claude-code (default) = the local Claude Code CLI, the same path bench/ uses: no token, no output cap, real reported cost. kiro-cli = the local Kiro CLI: a DIFFERENT model family, which is what lets a skill be evaluated by a family other than the one that authored it. Reports credits, not tokens or dollars, so its spend shows as unpriced. Model and effort are set per harness under authoring.byHarness.",
-    "provider": "claude-code",
+    "_providerNote": "api (default) = the Anthropic API, read from ANTHROPIC_API_KEY, with cost computed from authoring.rates. claude-code = the local Claude Code CLI, the same path bench/ uses: no token, no output cap, real reported cost, and the only provider that can read your repos while drafting. kiro-cli = the local Kiro CLI: a DIFFERENT model family, which is what lets a skill be evaluated by a family other than the one that authored it. Reports credits, not tokens or dollars, so its spend shows as unpriced. Model and effort are set per harness under authoring.byHarness.",
+    "provider": "api",
+    "byHarness": {
+      "api": {
+        "model": "claude-opus-5-5",
+        "effort": "medium"
+      },
+      "claude-code": {
+        "model": "claude-sonnet-5-5",
+        "effort": ""
+      }
+    },
+    "_modelsNote": "Per-job model for the api provider. A job maps to a model id, or to {model, effort}; a job not listed here uses authoring.byHarness.api. Job names: author (skill drafting), autofix (Auto-fix), chat (Author-with-an-agent chat and intake), tests (test drafts), probes (probe drafts), atlas (cluster naming and domain suggestions), summaries (session and window summaries), judge (contract rubric grading; evaluation.judge.model overrides it).",
+    "models": {
+      "author": "claude-opus-5-5",
+      "autofix": "claude-opus-5-5",
+      "chat": "claude-opus-5-5",
+      "tests": "claude-sonnet-5-5",
+      "probes": "claude-sonnet-5-5",
+      "atlas": "claude-haiku-5-5",
+      "summaries": "claude-haiku-5-5",
+      "judge": "claude-sonnet-5-5"
+    },
     "_attemptsNote": "Limits on AUTHORING only (lib/author.mjs): maxAttempts = draft-and-check rounds in one run, each one model call (~$0.50, ~1 min); maxCallsPerCandidate = authoring calls on one candidate over its life. Authoring runs once per candidate (the scheduled author job picks up `clustered` candidates only), so in practice the cap is maxAttempts. Nothing in review reads either limit: the Auto-fix button, the Author-with-an-agent chat, file edits and Re-check are user actions and are deliberately uncapped, so a draft in review can never be stuck by a limit.",
     "maxAttempts": 3,
     "maxCallsPerCandidate": 6,
     "monthlyTokenBudget": 0,
-    "_ratesNote": "USD per 1M tokens, a FALLBACK only: claude-code reports the real measured cost of every call, and these rows (Anthropic published rates) are used only when a call reports no cost. kiro-cli bills credits, which are never converted to dollars. A model with no row reports unknown cost, never 0.",
+    "_ratesNote": "USD per 1M tokens. For the api provider these rows ARE the cost: every call's cost is computed from them (cacheReadPer1M and cacheWritePer1M default to 0.1x and 1.25x the input rate when omitted). For claude-code they are a FALLBACK, used only when a call reports no cost. kiro-cli bills credits, which are never converted to dollars. A model with no row reports unknown cost, never 0.",
     "rates": {
+      "claude-opus-5-5": {
+        "inputPer1M": 4.0,
+        "outputPer1M": 20.0,
+        "cacheReadPer1M": 0.2
+      },
+      "claude-sonnet-5-5": {
+        "inputPer1M": 2.0,
+        "outputPer1M": 10.0,
+        "cacheReadPer1M": 0.1
+      },
+      "claude-haiku-5-5": {
+        "inputPer1M": 0.1,
+        "outputPer1M": 0.5
+      },
       "claude-fable-5": {
         "inputPer1M": 10.0,
         "outputPer1M": 50.0
@@ -130,7 +165,7 @@
     }
   },
   "storage": {
-    "_backendNote": "sqlite (default) = state/metaskills.db via node:sqlite — no daemon, no dependency, indexed. On first use it imports any existing JSON session files automatically and leaves them in place, so switching back to `local` loses nothing. local = one JSON file per session, the pre-2026-08 default. dynamodb = remote, needs the AWS SDK. `npm run ms:db:migrate` imports and verifies by hand. See docs/specs/metaskills-data-model.md.",
+    "_backendNote": "sqlite (default) = state/metaskills.db via node:sqlite — no daemon, no dependency, indexed. On first use it imports any existing JSON session files automatically and leaves them in place, so switching back to `local` loses nothing. local = one JSON file per session, the pre-2026-08 default. dynamodb = remote, needs the AWS SDK. `npm run ms:db:migrate` imports and verifies by hand.",
     "backend": "sqlite",
     "dynamodb": {
       "tableName": "metaskills-sessions",
@@ -139,7 +174,8 @@
     }
   },
   "budgets": {
-    "_note": "One monthly budget per harness, in the unit it bills in: Claude Code in dollars, Kiro in credits. 0 means no budget.",
+    "_note": "One monthly budget per harness, in the unit it bills in: Claude Code in dollars, Kiro in credits. 0 means no budget. totalMonthlyUsd is one combined dollar cap across the Anthropic API and the Claude Code CLI.",
+    "totalMonthlyUsd": 40,
     "claude-code": {
       "monthlyUsd": 0
     },
@@ -204,10 +240,10 @@
     "ticketPrefix": ""
   },
   "evaluation": {
-    "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). It must be a different model family from the agent it grades; the default is an OpenAI model reached through the local Kiro CLI, which needs no token.",
+    "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). The default is Claude Sonnet 5.5 through the Anthropic API. A judge from the same model family as the agent is allowed, but it mostly measures agreement, so every result records familyCheck (same, different or agent-family-unknown). kiro-cli with an OpenAI model is the way to get a different family.",
     "judge": {
-      "provider": "kiro-cli",
-      "model": "gpt-5.6-luna"
+      "provider": "api",
+      "model": "claude-sonnet-5-5"
     },
     "schedule": {
       "_note": "tier3-watch: agent runs per calendar month it may queue. 0 = off. Counted in runs, not dollars, so the cap is the same on every harness.",

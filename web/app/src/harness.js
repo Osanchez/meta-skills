@@ -27,11 +27,23 @@ export const HARNESS_META = {
   },
 };
 
+/** Providers that draft but are not agent harnesses, so they are kept out of HARNESS_META (which mirrors the bench). */
+export const PROVIDER_META = {
+  api: {
+    id: 'api',
+    label: 'Anthropic API',
+    logo: '/img/claude.svg',
+    bills: 'dollars',
+    how: 'The Anthropic API drafts skills, fixes, chat and summaries. It is not an agent harness, so agent evaluation runs use Claude Code or Kiro.',
+  },
+};
+
 export const UNKNOWN_HARNESS = 'unknown-harness';
 
 /** Metadata for a harness id; unknown ids get an honest placeholder rather than a guess. */
 export function harnessMeta(id) {
   if (id && HARNESS_META[id]) return HARNESS_META[id];
+  if (id && PROVIDER_META[id]) return PROVIDER_META[id];
   return {
     id: id || UNKNOWN_HARNESS,
     label: id && id !== UNKNOWN_HARNESS ? id : 'harness unknown',

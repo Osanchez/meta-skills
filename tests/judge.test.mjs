@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { modelFamily, agentFamily, judgeOutput, parseJudgeReply, JudgeRefusedError, calibrateJudgeCase, judgeCalibrationStatus, judgeMessages } from '../lib/judge.mjs';
+import { modelFamily, agentFamily, judgeOutput, parseJudgeReply, calibrateJudgeCase, judgeCalibrationStatus, judgeMessages } from '../lib/judge.mjs';
 
 const cfg = (provider, model) => ({ authoring: { byHarness: {} }, evaluation: { judge: { provider, model } } });
 const reply = (passes) => ({ choices: [{ message: { content: JSON.stringify({ criteria: passes.map((p, i) => ({ n: i + 1, pass: p, reason: 'r' })) }) } }] });
@@ -16,14 +16,27 @@ test('model families: told apart where the id says so, unknown where it does not
   assert.equal(agentFamily('kiro-cli', null), null, 'Kiro auto: unknown, never guessed');
 });
 
-test('a same-family judge is REFUSED; a different-family one grades', async () => {
-  await assert.rejects(
-    judgeOutput({ rubric: ['x'], task: 't', output: 'o', harness: 'claude-code' }, { config: cfg('kiro-cli', 'claude-sonnet-5'), chat: async () => reply([true]) }),
-    JudgeRefusedError);
+test('a same-family judge GRADES and is labelled; a different-family one is labelled too', async () => {
+  const same = await judgeOutput({ rubric: ['x'], task: 't', output: 'o', harness: 'claude-code' }, { config: cfg('kiro-cli', 'claude-sonnet-5'), chat: async () => reply([true]) });
+  assert.equal(same.pass, true);
+  assert.equal(same.familyCheck, 'same');
+  const unknown = await judgeOutput({ rubric: ['x'], task: 't', output: 'o', harness: 'kiro-cli' }, { config: cfg('kiro-cli', 'gpt-5.6-luna'), chat: async () => reply([true]) });
+  assert.equal(unknown.familyCheck, 'agent-family-unknown');
   const ok = await judgeOutput({ rubric: ['a', 'b'], task: 't', output: 'o', harness: 'claude-code' }, { config: cfg('kiro-cli', 'gpt-5.6-luna'), chat: async () => reply([true, false]) });
   assert.equal(ok.pass, false);
   assert.deepEqual(ok.criteria.map((c) => c.pass), [true, false]);
   assert.equal(ok.familyCheck, 'different');
+});
+
+test('provider api: the judge model is pinned for the judge job and the job name is passed', async () => {
+  let seen;
+  const chat = async (req, opts) => { seen = { opts, model: req.model }; return reply([true]); };
+  const config = { authoring: { byHarness: { api: { model: 'claude-opus-5-5', effort: 'high' } }, models: { judge: 'claude-haiku-5-5' } }, evaluation: { judge: { provider: 'api', model: 'claude-sonnet-5-5' } } };
+  const r = await judgeOutput({ rubric: ['a'], task: 't', output: 'o', harness: 'claude-code' }, { config, chat });
+  assert.equal(r.provider, 'api');
+  assert.equal(r.familyCheck, 'same');
+  assert.equal(seen.opts.job, 'judge');
+  assert.equal(seen.opts.config.authoring.models.judge.model, 'claude-sonnet-5-5', 'evaluation.judge.model wins over authoring.models.judge');
 });
 
 test('the judge fails CLOSED: malformed or partial replies are errors, an empty answer fails', async () => {

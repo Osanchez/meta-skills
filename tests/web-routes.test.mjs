@@ -82,7 +82,8 @@ test('GET /api/health reports readiness, not on/off switches', async (t) => {
   assert.equal(body.ok, true);
   // The switches are gone: what the header reports now is whether each stage CAN run.
   assert.equal('enabled' in body.authoring, false, 'no authoring switch');
-  assert.ok(['claude-code', 'kiro-cli'].includes(body.authoring.provider));
+  assert.ok(['api', 'claude-code', 'kiro-cli'].includes(body.authoring.provider));
+  assert.equal(typeof body.authoring.apiKeySet, 'boolean', 'the key is reported as set or unset, never its value');
   assert.equal(typeof body.authoring.cliFound, 'boolean', 'readiness is whether the harness CLI is here');
   assert.equal('prMode' in body.delivery, false, 'no delivery mode');
   assert.equal(typeof body.delivery.ghTokenConfigured, 'boolean');

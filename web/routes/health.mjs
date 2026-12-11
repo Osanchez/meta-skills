@@ -20,8 +20,11 @@ export function registerHealthRoutes(router, { supervisor = null } = {}) {
     // look broken.
     const config = getConfig();
     const capture = captureStatus();
-    const provider = config.authoring?.provider === 'kiro-cli' ? 'kiro-cli' : 'claude-code';
-    const bin = provider === 'kiro-cli' ? resolveKiroBinary() : resolveClaudeBinary();
+    const configured = config.authoring?.provider;
+    const provider = configured === 'kiro-cli' || configured === 'claude-code' ? configured : 'api';
+    const bin = provider === 'kiro-cli' ? resolveKiroBinary() : provider === 'claude-code' ? resolveClaudeBinary() : null;
+    // Set or unset only. The key itself is never read into a response.
+    const apiKeySet = Boolean(process.env.ANTHROPIC_API_KEY);
 
     sendJson(res, 200, {
       ok: true,
@@ -30,7 +33,9 @@ export function registerHealthRoutes(router, { supervisor = null } = {}) {
         // No enabled flag — the `author` schedule is the switch. What the header needs is whether
         // authoring CAN run, i.e. whether the selected harness's CLI is on this machine.
         provider,
-        cliFound: binaryFound(bin),
+        // The api provider has no CLI: whether it can run is whether the key is set.
+        cliFound: provider === 'api' ? apiKeySet : binaryFound(bin),
+        apiKeySet,
       },
       // enabled = what's configured; running = whether the tick loop is actually live. They can
       // differ (a config edit made outside this process), and the header shows the honest one.
