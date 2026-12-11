@@ -32,6 +32,12 @@ test('parseClaudeUsage counts cache reads and creation as input — they are bil
   assert.equal(u.turns, 7);
 });
 
+test('parseClaudeUsage keeps a missing cost as null, not zero (F6)', () => {
+  assert.equal(parseClaudeUsage({ usage: { input_tokens: 5 }, total_cost_usd: null }).costUsd, null);
+  assert.equal(parseClaudeUsage({ usage: { input_tokens: 5 } }).costUsd, null);
+  assert.equal(parseClaudeUsage({ usage: { input_tokens: 5 }, total_cost_usd: 0 }).costUsd, 0);
+});
+
 test('parseClaudeUsage returns null on junk rather than a zeroed row', () => {
   // A zero would deflate the recorded cost of an evaluation that really did run.
   assert.equal(parseClaudeUsage(null), null);
