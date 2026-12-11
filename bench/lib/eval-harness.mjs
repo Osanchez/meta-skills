@@ -1,58 +1,44 @@
 /**
- * eval-harness.mjs — which agent CLI actually RUNS a Tier-3 evaluation, behind one contract.
+ * eval-harness.mjs — how a Tier-3 evaluation RUNS an agent, behind one contract.
  *
- * Named `eval-harness` and not `harness` on purpose. `.ai-shared/metaskills/lib/harness.mjs` is the
- * AUTHORING side (which engine drafts a skill; its settings live under `config.authoring.byHarness`).
- * This is the EVALUATION side (which engine runs a skill's test). The two were conflated in prose —
- * `config.mjs` and `kiro-cli.mjs` both claimed picking the kiro-cli AUTHORING provider was "the way
- * to evaluate a skill with a family other than the one that authored it", which was never true: the
- * evaluator was the literal string 'claude' with no way to change it. Keeping the names apart is
- * what stops that claim being made again.
+ * Named `eval-harness` and not `harness` on purpose: this is the EVALUATION side (which engine runs a
+ * skill's test), not the authoring side. There is exactly one adapter, `agent`. It spawns
+ * `bench/agent/run.mjs` (the provider-neutral loop, spec 3a option C) as a child process, which
+ * prints Claude-Code-compatible stream-json, so the readers below (transcriptFromStream,
+ * commandsFromSteps, skillCallsFromSteps, resultFromStream, parseClaudeUsage) work unchanged.
+ * The model provider (anthropic, gemini, openrouter) is a setting of the `agent` job, not an adapter.
  *
- * Why it matters: the project's own rule is "evaluate with a different model family than authored —
- * scoring a skill with the family that wrote it measures agreement, not usefulness."
+ * Stamping (spec 3f). Every run is stamped `harness: <provider id>`, `model`, `loopVersion` and
+ * `sandbox` (the last two from the result event's `ms_agent`). Results are never pooled across
+ * (provider, model, loopVersion).
  *
+ * Isolation. The skill/noskill condition is established by a per-run directory that holds exactly the
+ * intended skills; the loop is told about it with `--skills-dir` (it lists them in the system prompt
+ * and the Skill tool reads them). The developer's own skills and HOME are never touched. The path
+ * travels in the env returned by isolate() as BENCH_AGENT_SKILLS_DIR, so the runners' env-merging
+ * (iso.env + standInEnv) carries it to run() without a contract change.
  *
- * ─── Isolation is the hard part, and it differs per harness ───────────────────────────────────
- *
- * The skill/noskill condition must be established so that the agent PROVABLY sees the intended skill
- * set. Each harness reaches skills by a different route, so each needs its own mechanism:
- *
- *   claude-code  Autoloads `<CLAUDE_CONFIG_DIR>/skills` (default `~/.claude/skills`).
- *                CLAUDE_CONFIG_DIR is honoured and relocates skills — measured, calibrated
- *                known-good vs known-bad: unset -> 48 skills visible; pointed at a directory holding
- *                one skill -> 13 (that skill + 12 built-ins). So isolation is a per-run config dir
- *                and NEVER touches the developer's own `~/.claude/skills`.
- *
- *   kiro-cli     Has NO skills runtime (see scripts/ai/generate-skills.mjs) — `.kiro/skills` is an
- *                inert parity copy. It learns a skill exists from the `<available_skills>` block in
- *                `.kiro/steering/*.md` (auto-loaded from cwd, measured) and fetches it with
- *                `npx openskills read`. openskills resolves PROJECT-first (`<cwd>/.claude/skills`)
- *                then FALLS BACK to global `~/.claude/skills` — and an empty project directory does
- *                NOT suppress that fallback (measured). So the noskill arm needs the fallback gone,
- *                and openskills reads no env var at all (it hardcodes `homedir()`), leaving HOME as
- *                the only lever. Hence a per-run HOME with `.kiro` (auth/MCP), `.npm` (npx cache —
- *                without it npx re-downloads and the run times out) and `.local` symlinked in.
- *
- * The two are therefore NOT the same experiment: Claude decides from an autoloaded description,
- * Kiro decides from a context block plus an explicit fetch. Results are recorded with the harness
- * that produced them and must never be pooled or diffed across harnesses — see readCondition.
+ * Secrets. The run.mjs child gets ONLY the agent provider's API key; tool processes get none (the
+ * sandbox allowlists its own env). See scopeSecrets.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync, realpathSync, readdirSync, cpSync, copyFileSync, symlinkSync, rmSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, cpSync, symlinkSync, rmSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { REPO_ROOT } from '../../lib/paths.mjs';
-import { parseCredits, stripAnsi, resolveKiroBinary } from '../../lib/kiro-cli.mjs';
+import { REPO_ROOT, BENCH_DIR } from '../../lib/paths.mjs';
 import { parseClaudeUsage } from '../../lib/skill-eval-log.mjs';
-import { kiroResultsToPayloads, parentSessionUuid } from '../../lib/kiro/adapter.mjs';
 import { packageCopyFilter } from '../../tooling/skill-package.mjs';
-import { renderSkillsBlock } from '../../tooling/skills-block.mjs';
-import { skillDescription } from '../../lib/library-eval.mjs';
+import { getConfig } from '../../lib/config.mjs';
+import { PROVIDERS, DEFAULT_PROVIDER, canonicalProviderId, resolveJob } from '../../lib/providers/registry.mjs';
 
-export const HARNESSES = ['claude-code', 'kiro-cli'];
-export const DEFAULT_HARNESS = 'claude-code';
+/** The provider ids a run can be stamped with (`harness: <provider id>`). */
+export const HARNESSES = Object.keys(PROVIDERS);
+export const DEFAULT_HARNESS = DEFAULT_PROVIDER;
+/** The one adapter id. */
+export const AGENT_ADAPTER_ID = 'agent';
+/** The loop process. Overridable per adapter (tests inject a stub that prints canned stream-json). */
+export const AGENT_RUN_SCRIPT = join(BENCH_DIR, 'agent', 'run.mjs');
 
 /** Thrown when a harness cannot honestly run the test it was handed. Refusing beats running a
  *  degraded variant: a test that cannot pass in any condition measures nothing, and one that only
@@ -75,10 +61,6 @@ export class IsolationError extends Error {
 
 const SKILLS_SRC = join(REPO_ROOT, '.ai-shared', 'skills');
 
-function sh(cmd, args, opts = {}) {
-  return execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
-}
-
 function tempDir(label) {
   return mkdtempSync(join(tmpdir(), `app-evalharness-${label}-`));
 }
@@ -88,6 +70,7 @@ function tempDir(label) {
 function installedIn(skillsDir) {
   return existsSync(skillsDir) ? readdirSync(skillsDir).filter((n) => !n.startsWith('.')).sort() : [];
 }
+
 
 /**
  * Environment that keeps an eval run from touching anything outside its worktree.
@@ -249,10 +232,10 @@ export function commandsFromSteps(steps) {
     ? st.tool_input.command : `tool:${st.tool_name}`));
 }
 
-const SKILL_MD_RE = /skills\/([a-z0-9][a-z0-9-]*)\/SKILL\.md\b/gi;
-const OPENSKILLS_READ_RE = /openskills\s+read\s+([a-z0-9][a-z0-9-]*)/gi;
 
-/** Skills a run LOADED: a Skill tool call, `openskills read <name>`, or a read of a SKILL.md. */
+const SKILL_MD_RE = /skills\/([a-z0-9][a-z0-9-]*)\/SKILL\.md\b/gi;
+
+/** Skills a run LOADED: a Skill tool call, or a read of a SKILL.md. */
 export function skillCallsFromSteps(steps) {
   if (!Array.isArray(steps)) return null;
   const out = new Set();
@@ -265,7 +248,7 @@ export function skillCallsFromSteps(steps) {
     // control arm read "skill LOADED". With no recorded output the attempt still counts (unknown).
     const out_ = typeof st.tool_response === 'string' ? st.tool_response
       : st.tool_response ? [st.tool_response.stdout, st.tool_response.stderr].filter(Boolean).join('\n') : null;
-    for (const re of [SKILL_MD_RE, OPENSKILLS_READ_RE]) {
+    for (const re of [SKILL_MD_RE]) {
       for (const m of String(text ?? '').matchAll(re)) {
         const failed = out_ != null && (/No such file or directory|does not exist|not found/i.test(out_) && !/^---\s*$|^name:/m.test(out_));
         if (!failed) out.add(m[1]);
@@ -273,142 +256,6 @@ export function skillCallsFromSteps(steps) {
     }
   }
   return [...out].sort();
-}
-
-/**
- * A Kiro session transcript (`~/.kiro/sessions/cli/<uuid>.jsonl`) as trajectory steps: tool calls
- * with their results (mapped to Claude tool names by the capture importer's own mapping, so the two
- * cannot drift) and the agent's prose as `text` steps, in transcript order.
- */
-export function kiroStepsFromJsonl(jsonlText) {
-  const steps = [];
-  for (const line of String(jsonlText || '').split('\n')) {
-    if (!line.trim()) continue;
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    if (e?.kind === 'AssistantMessage') {
-      for (const c of e.data?.content ?? []) if (c?.kind === 'text' && typeof c.data === 'string' && c.data.trim()) steps.push({ tool: 'text', text: c.data });
-    } else if (e?.kind === 'ToolResults') {
-      for (const p of kiroResultsToPayloads(e, '')) steps.push({ tool_name: p.tool_name, tool_input: p.tool_input, tool_response: p.tool_response });
-    }
-  }
-  return steps;
-}
-
-const kiroSessionFiles = (dir) => (existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.jsonl')) : []);
-const realOrSelf = (p) => { try { return realpathSync(p); } catch { return p; } };
-
-/**
- * The trajectory of ONE kiro-cli run: the sessions that appeared in `sessionsDir` during it whose
- * recorded cwd is the run's worktree. A session of the developer's own running at the same time has
- * a different cwd and is left out. A subagent session (its sidecar names a parent) is appended after
- * the main one — its steps happened inside the parent's launch, which is as close as a flat list gets.
- * Null when no session can be found: UNMEASURED, never "ran nothing".
- */
-/**
- * Where kiro-cli keeps its data store (login, and the conversation record of a headless run).
- * XDG first, then the Linux and macOS defaults, under the HOME the run used.
- */
-export function kiroDataDb(home = homedir(), env = process.env) {
-  const dirs = [env.XDG_DATA_HOME && join(env.XDG_DATA_HOME, 'kiro-cli'),
-    join(home, '.local', 'share', 'kiro-cli'), join(home, 'Library', 'Application Support', 'kiro-cli')].filter(Boolean);
-  for (const d of dirs) if (existsSync(join(d, 'data.sqlite3'))) return join(d, 'data.sqlite3');
-  return null;
-}
-
-/** Kiro v2 tool call -> the Claude-shaped step the trajectory scorer reads. One fs_read operation
- *  is one Read, so a SKILL.md read is seen whichever operation it is. */
-function kiroV2Steps(tu, result) {
-  const a = tu?.args ?? {};
-  const name = tu?.name;
-  const resp = result == null ? undefined : result;
-  switch (name) {
-    case 'execute_bash': return [{ tool_name: 'Bash', tool_input: { command: a.command }, tool_response: resp }];
-    case 'fs_read': return (a.operations ?? [{}]).map((op) => ({ tool_name: 'Read', tool_input: { file_path: op.path }, tool_response: resp }));
-    case 'fs_write': return [{ tool_name: a.command === 'create' ? 'Write' : 'Edit', tool_input: { file_path: a.path }, tool_response: resp }];
-    case 'grep': return [{ tool_name: 'Grep', tool_input: { pattern: a.pattern, path: a.path }, tool_response: resp }];
-    case 'glob': return [{ tool_name: 'Glob', tool_input: { pattern: a.pattern, path: a.path }, tool_response: resp }];
-    case 'use_subagent': return [{ tool_name: 'Task', tool_input: { task: JSON.stringify(a) }, tool_response: resp }];
-    case 'web_fetch': return [{ tool_name: 'WebFetch', tool_input: a, tool_response: resp }];
-    case 'web_search': return [{ tool_name: 'WebSearch', tool_input: a, tool_response: resp }];
-    default: {
-      // An MCP tool keeps Claude's naming when Kiro records its server (`@server/tool`).
-      const orig = String(tu?.orig_name ?? name ?? '');
-      const m = orig.match(/^@?([^/]+)\/(.+)$/);
-      return [{ tool_name: m ? `mcp__${m[1]}__${m[2]}` : (name ?? 'unknown'), tool_input: a, tool_response: resp }];
-    }
-  }
-}
-
-function kiroV2ResultText(r) {
-  return (r?.content ?? []).map((c) => (typeof c?.Text === 'string' ? c.Text : c?.Json != null ? JSON.stringify(c.Json) : '')).join('\n');
-}
-
-/**
- * A Kiro v2 conversation record (data store table `conversations_v2`) as trajectory steps plus its
- * usage. This is where a HEADLESS `kiro-cli chat --no-interactive` run is recorded — not the
- * `~/.kiro/sessions/cli` files, which only the interactive UI writes (measured: a live smoke run
- * left no session file and one conversation row keyed by its working directory).
- */
-export function kiroConversationSteps(conv) {
-  const history = conv?.history ?? [];
-  const results = new Map();
-  for (const h of history) for (const r of h?.user?.content?.ToolUseResults?.tool_use_results ?? []) results.set(r.tool_use_id, kiroV2ResultText(r));
-  const steps = [];
-  let turns = 0;
-  for (const h of history) {
-    const a = h?.assistant ?? {};
-    const msg = a.ToolUse ?? a.Response ?? null;
-    if (!msg) continue;
-    turns += 1;
-    if (typeof msg.content === 'string' && msg.content.trim()) steps.push({ tool: 'text', text: msg.content });
-    for (const tu of a.ToolUse?.tool_uses ?? []) steps.push(...kiroV2Steps(tu, results.get(tu.id)));
-  }
-  let credits = 0;
-  let metered = false;
-  for (const u of conv?.user_turn_metadata?.usage_info ?? []) if (typeof u?.value === 'number') { credits += u.value; metered = true; }
-  return { steps, usage: metered ? { credits: Math.round(credits * 1e4) / 1e4, costUsd: null, spendUnit: 'credits', turns, total: null } : null };
-}
-
-/** The conversation rows a run wrote: keyed by its working directory (or a directory under it),
- *  updated since it started. Read-only; null when the store cannot be read. */
-export function kiroRunConversations(dbPath, cwd, sinceMs) {
-  if (!dbPath || !existsSync(dbPath)) return null;
-  let db;
-  try {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const want = realOrSelf(cwd);
-    const rows = db.prepare('SELECT key, value, created_at FROM conversations_v2 WHERE updated_at >= ? ORDER BY created_at').all(sinceMs);
-    return rows.filter((r) => { const k = realOrSelf(String(r.key)); return k === want || k.startsWith(`${want}/`); })
-      .map((r) => { try { return JSON.parse(r.value); } catch { return null; } }).filter(Boolean);
-  } catch {
-    return null;
-  } finally {
-    try { db?.close(); } catch { /* already closed */ }
-  }
-}
-
-export function kiroRunSessions(sessionsDir, before, cwd) {
-  const want = realOrSelf(cwd);
-  const found = [];
-  for (const name of kiroSessionFiles(sessionsDir)) {
-    if (before.has(name)) continue;
-    let sidecar = null;
-    try { sidecar = readFileSync(join(sessionsDir, name.replace(/\.jsonl$/, '.json')), 'utf8'); } catch { continue; }
-    let meta = null;
-    try { meta = JSON.parse(sidecar); } catch { continue; }
-    const at = realOrSelf(String(meta?.cwd ?? ''));
-    if (at !== want && !at.startsWith(`${want}/`)) continue;
-    found.push({ name, sidecar, jsonl: readFileSync(join(sessionsDir, name), 'utf8'), child: parentSessionUuid(sidecar) != null, created: String(meta?.created_at ?? '') });
-  }
-  found.sort((a, b) => (a.child - b.child) || a.created.localeCompare(b.created));
-  return found;
-}
-
-export function kiroRunTranscript(sessionsDir, before, cwd) {
-  const sessions = kiroRunSessions(sessionsDir, before, cwd);
-  return sessions.length ? sessions.flatMap((x) => kiroStepsFromJsonl(x.jsonl)) : null;
 }
 
 /**
@@ -461,17 +308,6 @@ export function skillCallsFromStream(stdout) {
   return sawEvent ? [...out].sort() : null;
 }
 
-/**
- * Did the run fail because the harness lost its login, rather than at the task? A trial like that
- * measured nothing — and it used to be scored as a 0/5 failure of the task (an expired OAuth token
- * mid-queue turned a whole case's trials into fake failures). Runners abort on it.
- */
-export const AUTH_FAILURE_RE = /Failed to authenticate|OAuth (?:session|token) (?:has )?expired|could not be refreshed|not (?:logged|signed) in|please (?:run )?(?:\/)?login|authentication (?:failed|expired|required)|invalid api key/i;
-export class HarnessAuthError extends Error {}
-/** How long, and how often, a trial waits out an environment that will not start an agent. */
-export const ENV_RETRY_TIMES = Number(process.env.BENCH_ENV_RETRY_TIMES ?? 5);
-export const ENV_RETRY_WAIT_MS = Number(process.env.BENCH_ENV_RETRY_WAIT_MS ?? 60000);
-
 /** The final `result` event of a stream (or a plain `--output-format json` object). */
 export function resultFromStream(stdout) {
   const lines = String(stdout || '').split('\n').map((l) => l.trim()).filter(Boolean);
@@ -484,24 +320,31 @@ export function resultFromStream(stdout) {
 }
 
 /**
+ * Did the run fail because the provider rejected the key, rather than at the task? A trial like that
+ * measured nothing — and it used to be scored as a 0/5 failure of the task. Runners abort on it.
+ */
+export const AUTH_FAILURE_RE = /Failed to authenticate|OAuth (?:session|token) (?:has )?expired|could not be refreshed|not (?:logged|signed) in|please (?:run )?(?:\/)?login|authentication (?:failed|expired|required)|invalid api key/i;
+/** A model call that failed for a reason on the provider's side (typed by the provider adapters as
+ *  `rate-limit` / `overloaded`, which their messages carry as "(rate-limit, status 429)"). Not the task. */
+export const ENV_FAILURE_RE = /\((?:rate-limit|overloaded)\b|\bstatus (?:429|5\d\d)\b|overloaded|rate.?limit|too many requests|resource.?exhausted/i;
+export class HarnessAuthError extends Error {}
+/** How long, and how often, a trial waits out an environment that will not run the agent. */
+export const ENV_RETRY_TIMES = Number(process.env.BENCH_ENV_RETRY_TIMES ?? 5);
+export const ENV_RETRY_WAIT_MS = Number(process.env.BENCH_ENV_RETRY_WAIT_MS ?? 60000);
+/** Hard ceiling on one trial's child process, above the loop's own wall-clock budget. */
+export const AGENT_PROCESS_TIMEOUT_MS = Number(process.env.BENCH_AGENT_TIMEOUT_MS ?? 25 * 60 * 1000);
+
+/**
  * A per-run HOME holding only what an agent needs to work — never the developer's credentials.
- * `.gitconfig`/`.ssh` (commit identity, fetch), `.npm` (npx cache), `.local` (CLIs and Kiro's own
- * data store, which holds its login), and on macOS Kiro's data dir. Everything else under the real
- * HOME — `~/.config/meta-skills` and any other credential store an integration client might fall back to —
- * is out of reach. Both harnesses use it: Kiro needs a HOME of its own anyway, and a Claude run
- * that kept the real HOME could reach credentials an OLD copy of a client (checked out by a case on
- * an older branch, which has no offline guard) would find.
+ * `.gitconfig`/`.ssh` (commit identity, fetch), `.npm` (npx cache) and `.local` (CLIs). Everything
+ * else under the real HOME — `~/.config/meta-skills` and any other credential store an integration
+ * client might fall back to — is out of reach.
  */
 export function perRunHome(dir) {
   mkdirSync(dir, { recursive: true });
   for (const name of ['.npm', '.local', '.gitconfig', '.ssh']) {
     const src = join(homedir(), name);
     if (existsSync(src)) symlinkSync(src, join(dir, name));
-  }
-  const macData = join(homedir(), 'Library', 'Application Support', 'kiro-cli');
-  if (existsSync(macData)) {
-    mkdirSync(join(dir, 'Library', 'Application Support'), { recursive: true });
-    symlinkSync(macData, join(dir, 'Library', 'Application Support', 'kiro-cli'));
   }
   return dir;
 }
@@ -520,343 +363,194 @@ function assertExactly(actual, skills, where) {
   }
 }
 
-// ─────────────────────────────────────────── claude-code ───────────────────────────────────────
+// ──────────────────────────────────────────── secrets ──────────────────────────────────────────
 
-const claudeCode = {
-  id: 'claude-code',
-  // structuredUsage: `--output-format json` carries tokens/cost/turns, so spend is exact.
-  capabilities: { multiRepo: true, perRunMcp: true, structuredUsage: true, spendUnit: 'usd' },
+/** Variable names that carry a secret. METASKILLS_* is NOT matched here: the loop and the runners
+ *  need it to find the state dir; tool processes drop it in their own sandbox allowlist. */
+export const SECRET_ENV_RE = /(?:_API_KEY|_TOKEN|_SECRET|_PASSWORD)$/i;
 
-  resolveBinary() { return process.env.BENCH_CLAUDE_BIN || 'claude'; },
-
-  /**
-   * A private CLAUDE_CONFIG_DIR holding exactly the intended skills. Credentials are copied in
-   * because the relocation covers them too — a fresh config dir fails with "Not logged in".
-   */
-  isolate(skillName) {
-    const root = tempDir('cc');
-    const skillsDir = join(root, 'skills');
-    mkdirSync(skillsDir, { recursive: true });
-    // The PACKAGE, as installed in real use — never tests/ or eval-contract.md, which hold the grader's
-    // answers. A whole-folder copy handed the skill arm its own known-good fixtures and expected commands.
-    for (const name of skillSet(skillName)) cpSync(join(SKILLS_SRC, name), join(skillsDir, name), { recursive: true, filter: packageCopyFilter(join(SKILLS_SRC, name)) });
-
-    const creds = join(homedir(), '.claude', '.credentials.json');
-    if (existsSync(creds)) copyFileSync(creds, join(root, '.credentials.json'));
-
-    const installed = installedIn(skillsDir);
-    assertExactly(installed, skillName, skillsDir);
-    const home = perRunHome(join(root, 'home'));
-    return {
-      env: { CLAUDE_CONFIG_DIR: root, HOME: home, ...evalSafetyEnv(root) },
-      installed,
-      cleanup: () => rmSync(root, { recursive: true, force: true }),
-    };
-  },
-
-  // Claude autoloads from the config dir, so a worktree needs nothing beyond the skill-free
-  // checkout addSkillFreeWorktree already guarantees.
-  prepareWorktree() {},
-
-  buildArgs(input, { cfg, addDirs = [], model }) {
-    // stream-json (with --verbose, which -p requires for it): one event per line, so the run's
-    // TRAJECTORY — every command the agent ran — is recorded, not just its final answer. The last
-    // event is the same `result` object `json` produced, so usage parsing is unchanged.
-    const args = ['-p', input, '--output-format', 'stream-json', '--verbose', '--strict-mcp-config', '--mcp-config', cfg,
-      '--permission-mode', 'bypassPermissions'];
-    if (model) args.push('--model', model);
-    for (const d of addDirs) args.push('--add-dir', d);
-    return args;
-  },
-
-  /**
-   * One trial, retried while the ENVIRONMENT is down. Measured on WSL: the `C:` mount that holds
-   * Claude Code's managed-policy file returned EIO for a while, and every `claude -p` refused to
-   * start until it came back on its own. That is not the task failing and not worth stopping a paid
-   * queue over, so an agent that produced no event at all is retried after a pause — up to
-   * ENV_RETRY_TIMES — before it is reported as an environment failure that stops the run.
-   */
-  run(input, cwd, opts = {}) {
-    let r = this.runOnce(input, cwd, opts);
-    for (let i = 0; i < ENV_RETRY_TIMES && r.envFailed; i++) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ENV_RETRY_WAIT_MS);
-      r = this.runOnce(input, cwd, opts);
-    }
-    return r;
-  },
-
-  runOnce(input, cwd, { addDirs = [], model, env = {} } = {}) {
-    // A FRESH copy of the login before every trial. It was copied once per condition, and over a
-    // long queue the access token expired; the copy's refresh token had meanwhile been rotated by
-    // the developer's own live session, so it could not refresh. The real file is kept fresh.
-    if (env.CLAUDE_CONFIG_DIR) {
-      const creds = join(homedir(), '.claude', '.credentials.json');
-      if (existsSync(creds)) copyFileSync(creds, join(env.CLAUDE_CONFIG_DIR, '.credentials.json'));
-    }
-    // Outside the worktree: it is harness plumbing, and inside it a scope check (onlyFiles) flagged
-    // it on every run as a file the agent touched.
-    const cfgDir = mkdtempSync(join(tmpdir(), 'app-nomcp-'));
-    const cfg = join(cfgDir, 'nomcp.json');
-    writeFileSync(cfg, '{"mcpServers":{}}');
-    const args = this.buildArgs(input, { cfg, addDirs, model });
-    const startedAt = Date.now();
-    const bin = this.resolveBinary();
-    let stdout = '';
-    let failure = null;
-    let started = true;
-    try {
-      stdout = sh(bin, args, { cwd, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
-    } catch (e) {
-      // A NON-START is a different animal from a run that started and went wrong, and the caller
-      // has to be able to tell them apart: a non-start produced no measurement at all, so it must
-      // not be logged as a trial that merely cost nothing. `spawnSync claude ENOENT` — the raw
-      // message — cost a real run before this: six trials "completed" in 13 seconds, the queue
-      // said done, and the only trace was a cryptic string nothing rendered.
-      started = e.code !== 'ENOENT';
-      failure = e.code === 'ENOENT'
-        ? `could not start the agent: "${bin}" was not found on PATH. `
-          + `Set BENCH_CLAUDE_BIN to its absolute path (get it with: command -v claude). `
-          + `Under systemd this is usually the unit's minimal PATH not covering ~/.local/bin.`
-        : e.message;
-      stdout = e.stdout || '';
-    }
-    try { rmSync(cfgDir, { recursive: true, force: true }); } catch { /* best effort */ }
-    let usage = null;
-    const result = resultFromStream(stdout);
-    try { usage = parseClaudeUsage(result); } catch { /* unparseable => unknown, not zero */ }
-    const authText = `${result?.result ?? ''} ${failure ?? ''}`;
-    if (started && AUTH_FAILURE_RE.test(authText)) {
-      return { authFailed: true, usage, durationMs: Date.now() - startedAt, failure: `the harness lost its login: ${authText.trim().slice(0, 200)}`, started, model: model || null, spendUnit: 'usd', commands: null, skillCalls: null, transcript: null };
-    }
-    // Failed and produced no event at all: the agent never ran (a broken policy-file mount, a CLI
-    // crash). Measured nothing — and every later trial would fail the same way — so the runners stop
-    // on it rather than log a session of "error" trials that ends "success".
-    if (started && failure && commandsFromStream(stdout) === null) {
-      return { authFailed: true, envFailed: true, usage, durationMs: Date.now() - startedAt, failure: `the agent did not start a session: ${String(failure).split('\n').slice(1).join(' ').trim().slice(0, 300) || failure.slice(0, 300)}`, started, model: model || null, spendUnit: 'usd', commands: null, skillCalls: null, transcript: null };
-    }
-    return {
-      usage, durationMs: Date.now() - startedAt, failure, started, model: model || null, spendUnit: 'usd',
-      commands: started ? commandsFromStream(stdout) : null,
-      // From the steps WITH their results, so a failed read is not counted as a load (parity with Kiro).
-      skillCalls: started ? skillCallsFromSteps(transcriptFromStream(stdout)) : null,
-      transcript: started ? transcriptFromStream(stdout) : null,
-    };
-  },
-};
-
-// ──────────────────────────────────────────── kiro-cli ─────────────────────────────────────────
+/** The env var that holds a provider's key, or null for a non-registry id. */
+export function keyEnvFor(provider) {
+  const cid = canonicalProviderId(provider);
+  return typeof cid === 'string' && Object.hasOwn(PROVIDERS, cid) ? PROVIDERS[cid].keyEnv : null;
+}
 
 /**
- * Kiro's usage for one run, from the session sidecars it wrote: credits are the sum of every turn's
- * `metering_usage`, turns the number of model messages. Kiro records token fields but leaves them 0,
- * so tokens are UNKNOWN (null), never zero. Null when no sidecar carries metering.
+ * `env` without any secret-shaped variable except the named keys. This is what F7 asked for: the
+ * process that runs a trial holds the key of the provider it calls and no other.
  */
-export function kiroUsageFromSessions(sessions) {
-  let credits = 0;
-  let metered = false;
-  let turns = 0;
-  for (const { sidecar, jsonl } of sessions) {
-    let meta = null;
-    try { meta = JSON.parse(sidecar); } catch { /* no usage from this one */ }
-    for (const t of meta?.session_state?.conversation_metadata?.user_turn_metadatas ?? []) {
-      for (const m of t?.metering_usage ?? []) if (typeof m?.value === 'number') { credits += m.value; metered = true; }
-    }
-    for (const line of String(jsonl || '').split('\n')) if (line.includes('"AssistantMessage"')) turns += 1;
+export function scopeSecrets(env, keep = []) {
+  const keepSet = new Set(keep.filter(Boolean));
+  const out = {};
+  for (const [k, v] of Object.entries(env ?? {})) {
+    if (typeof v !== 'string') continue;
+    if (SECRET_ENV_RE.test(k) && !keepSet.has(k)) continue;
+    out[k] = v;
   }
-  return metered ? { credits: Math.round(credits * 1e4) / 1e4, costUsd: null, spendUnit: 'credits', turns, total: null } : null;
+  return out;
 }
 
-/** The steering file that tells Kiro about extra repos — the counterpart of Claude's `--add-dir`,
- *  which lists them as additional working directories in the system context. */
-export const KIRO_WORKSPACE_STEERING = join('.kiro', 'steering', 'eval-additional-directories.md');
-/** The skill-arm steering file: the `ai:sync` skills block, for the installed skills only. */
-export const KIRO_SKILLS_STEERING = join('.kiro', 'steering', 'available-skills.md');
+// ───────────────────────────────────────────── agent ───────────────────────────────────────────
 
-/** Keep harness-written files out of the agent's `git status` (the checkout is a clone, so its own
- *  `.git/info/exclude` is the one git reads). The scorer compares by snapshot either way. */
-function hideFromStatus(worktreePath, patterns) {
-  const exclude = join(worktreePath, '.git', 'info', 'exclude');
-  if (!existsSync(join(worktreePath, '.git'))) return;
-  mkdirSync(join(exclude, '..'), { recursive: true });
-  const had = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-  writeFileSync(exclude, `${had}\n${patterns.join('\n')}\n`);
+const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/**
+ * {provider, model, effort} for a Tier-3 run. `resolveJob('agent', config)` supplies the setting;
+ * BENCH_PROVIDER / BENCH_MODEL (env) and an explicit `provider` override it, in that order of
+ * weakness. A model that was resolved for a different provider is dropped, never carried across.
+ */
+export function resolveAgentRun(config = {}, { env = process.env, provider: override = null } = {}) {
+  const job = resolveJob('agent', config);
+  const wanted = canonicalProviderId(str(override) ?? str(env.BENCH_PROVIDER) ?? job.provider);
+  let model = str(env.BENCH_MODEL);
+  let effort = job.effort;
+  if (wanted === job.provider) {
+    model = model ?? job.model;
+  } else {
+    // A different provider: its own default for the job (or null, e.g. OpenRouter has none).
+    const alt = resolveJob('agent', { ...config, models: { ...(config?.models ?? {}), agent: { provider: wanted, ...(model ? { model } : {}) } } });
+    model = model ?? alt.model;
+    effort = alt.effort;
+  }
+  return { provider: wanted, model: model ?? null, effort };
 }
-export function kiroWorkspaceSteering(addDirs) {
-  return ['# Additional working directories', '',
-    'This task spans more than one repository. Besides the current directory, you may read and edit files in:', '',
-    ...addDirs.map((d) => `- ${d}`), ''].join('\n');
+
+/** The stream's failure class, from its result event and the process outcome. */
+function classify(result, { status, spawnError }) {
+  const text = `${result?.result ?? ''}`;
+  const failed = Boolean(result?.is_error) || (typeof status === 'number' && status !== 0) || Boolean(spawnError);
+  if (failed && AUTH_FAILURE_RE.test(`${text} ${spawnError ?? ''}`)) return 'auth';
+  if (failed && result?.subtype === 'error_error' && ENV_FAILURE_RE.test(text)) return 'env';
+  return null;
 }
 
-const kiroCli = {
-  id: 'kiro-cli',
-  // multiRepo:false is load-bearing — kiro-cli has no `--add-dir`, so a multi-repo test would run
-  // against repos[0] only. That exact silent degradation already produced a test that could not
-  // pass in any condition while crediting content matches from the wrong repo, so it is refused.
-  // structuredUsage:false — there is no `--output-format json` for chat; spend is a CREDITS footer
-  // scraped from stderr, and credits are not dollars. Never rendered as $0.00.
-  // multiRepo: extra repos are listed in a workspace steering file (kiroWorkspaceSteering), the
-  // counterpart of Claude's --add-dir. perRunMcp: no MCP servers load (see isolate). Usage comes from
-  // the session sidecar: exact credits and turns, tokens unknown.
-  capabilities: { multiRepo: true, perRunMcp: true, structuredUsage: true, spendUnit: 'credits' },
+/**
+ * The one adapter. Contract (F3): isolate(skills) -> {env, installed, cleanup}; prepareWorktree();
+ * run(input, cwd, {addDirs, env, model}) -> {usage, durationMs, failure, started, model, spendUnit,
+ * commands, skillCalls, transcript, authFailed?, envFailed?} plus the stamps harness, loopVersion, sandbox.
+ * run() blocks (synchronous spawn): the runners call it without `await` (F4).
+ */
+export function createAgentAdapter({ provider = null, model = null, effort = null, config = {}, runScript = AGENT_RUN_SCRIPT, baseEnv = process.env, waitMs = ENV_RETRY_WAIT_MS, retries = ENV_RETRY_TIMES } = {}) {
+  const job = resolveAgentRun(config, { env: baseEnv, provider });
+  const resolved = { provider: job.provider, model: model ?? job.model, effort: effort ?? job.effort };
+  return {
+    id: AGENT_ADAPTER_ID,
+    ...resolved,
+    // Same loop, same tools and budgets for every provider; extra repos go in as --add-dir.
+    capabilities: { multiRepo: true, perRunMcp: true, structuredUsage: true, spendUnit: 'usd' },
 
-  resolveBinary() { return resolveKiroBinary(); },
+    /** A private directory holding exactly the intended skills, and a per-run HOME. */
+    isolate(skillName) {
+      const root = tempDir('agent');
+      const skillsDir = join(root, 'skills');
+      mkdirSync(skillsDir, { recursive: true });
+      // The PACKAGE, as installed in real use — never tests/ or eval-contract.md, which hold the grader's
+      // answers. A whole-folder copy handed the skill arm its own known-good fixtures and expected commands.
+      for (const name of skillSet(skillName)) cpSync(join(SKILLS_SRC, name), join(skillsDir, name), { recursive: true, filter: packageCopyFilter(join(SKILLS_SRC, name)) });
+      const installed = installedIn(skillsDir);
+      assertExactly(installed, skillName, skillsDir);
+      const home = perRunHome(join(root, 'home'));
+      return {
+        env: { HOME: home, BENCH_AGENT_SKILLS_DIR: skillsDir, ...evalSafetyEnv(root) },
+        installed,
+        cleanup: () => rmSync(root, { recursive: true, force: true }),
+      };
+    },
 
-  /**
-   * A per-run HOME, the counterpart of Claude's per-run CLAUDE_CONFIG_DIR. `.npm` (the npx cache) and
-   * `.local` (the binaries and Kiro's own data store, which holds the login) are linked through.
-   * `.kiro` is NOT: it used to be, and with it came the developer's global MCP servers
-   * (`settings/mcp.json` — the context MCP and the browser inspector), global agents and any global
-   * skills, while Claude runs under `--strict-mcp-config` with none. Only `settings/cli.json`
-   * (preferences) is copied in. Sessions are written under this HOME too, which is where the run's
-   * trajectory is read back from, and they stay out of the developer's own session list.
-   * No `.claude/skills` either, so openskills' global fallback finds nothing.
-   */
-  isolate(skillName) {
-    const root = tempDir('kiro');
-    // The same per-run HOME the Claude arm gets (perRunHome): identity and tools, no credentials.
-    perRunHome(root);
-    mkdirSync(join(root, '.kiro', 'settings'), { recursive: true });
-    mkdirSync(join(root, '.kiro', 'sessions', 'cli'), { recursive: true });
-    const cli = join(homedir(), '.kiro', 'settings', 'cli.json');
-    if (existsSync(cli)) copyFileSync(cli, join(root, '.kiro', 'settings', 'cli.json'));
-    assertExactly(installedIn(join(root, '.claude', 'skills')), null, join(root, '.claude/skills'));
-    assertExactly(installedIn(join(root, '.kiro', 'skills')), null, join(root, '.kiro/skills'));
-    if (existsSync(join(root, '.kiro', 'settings', 'mcp.json'))) throw new IsolationError(`${root}/.kiro/settings/mcp.json exists — MCP servers would load`);
-    return {
-      env: { HOME: root, ...evalSafetyEnv(root) },
-      installed: skillSet(skillName),
-      cleanup: () => rmSync(root, { recursive: true, force: true }),
-    };
-  },
+    // The skills index comes from --skills-dir, so a worktree needs nothing beyond the skill-free
+    // checkout addSkillFreeWorktree already guarantees.
+    prepareWorktree() {},
 
-  /**
-   * Per-WORKTREE delivery, the way Kiro loads skills itself: `.kiro/skills/<name>/SKILL.md`, which
-   * its default agent discovers and loads on demand (description first, body when needed) — the
-   * same model as Claude's native skills. It used to put the skill in `.claude/skills` plus a
-   * hand-written `<available_skills>` steering block and make the agent fetch it with
-   * `openskills read`, a different delivery from Claude's, so the two harnesses were not measuring
-   * the same thing. The repo's own `.kiro/settings/mcp.json` is removed in BOTH arms: Claude ignores
-   * project MCP config under `--strict-mcp-config`, and Kiro must not get what Claude does not.
-   * The runners snapshot the tree (snapshotTree) AFTER this, so none of it is scored.
-   */
-  prepareWorktree(worktreePath, skillName) {
-    const mcp = join(worktreePath, '.kiro', 'settings', 'mcp.json');
-    if (existsSync(mcp)) {
-      rmSync(mcp, { force: true });
-      // Same reason as the stripped steering files: not an uncommitted change the agent should see.
-      try { execFileSync('git', ['update-index', '--skip-worktree', '.kiro/settings/mcp.json'], { cwd: worktreePath, stdio: 'ignore' }); } catch { /* not tracked here */ }
-    }
-    const kiroSkills = join(worktreePath, '.kiro', 'skills');
-    if (!skillSet(skillName).length) {
-      assertExactly(installedIn(kiroSkills), null, kiroSkills);
-      assertExactly(installedIn(join(worktreePath, '.claude', 'skills')), null, join(worktreePath, '.claude/skills'));
-      return;
-    }
-    // What a real Kiro session in a synced repo gets, limited to the installed skills: the package in
-    // `.kiro/skills` (native) and `.claude/skills` (where `openskills read` looks first), and the
-    // `ai:sync` steering block — rendered by the same code — that lists them and says to check them
-    // before working. Without the block Kiro saw the skill but was never told to use it; Claude gets
-    // that instruction from its own system prompt. Hidden from `git status` like every harness file.
-    const names = skillSet(skillName);
-    const claudeSkills = join(worktreePath, '.claude', 'skills');
-    for (const dir of [kiroSkills, claudeSkills]) {
-      mkdirSync(dir, { recursive: true });
-      for (const name of names) cpSync(join(SKILLS_SRC, name), join(dir, name), { recursive: true, filter: packageCopyFilter(join(SKILLS_SRC, name)) });
-      assertExactly(installedIn(dir), skillName, dir);
-    }
-    const steering = join(worktreePath, KIRO_SKILLS_STEERING);
-    mkdirSync(join(steering, '..'), { recursive: true });
-    writeFileSync(steering, `${renderSkillsBlock(names.map((name) => ({
-      name, description: skillDescription(readFileSync(join(SKILLS_SRC, name, 'SKILL.md'), 'utf8')),
-    })))}\n`);
-    hideFromStatus(worktreePath, ['/.kiro/skills/', '/.claude/skills/', `/${KIRO_SKILLS_STEERING}`]);
-  },
+    buildArgs(cwd, { addDirs = [], env = {}, model: m, provider: p, effort: e } = {}) {
+      const args = [runScript, '--provider', p ?? resolved.provider, '--cwd', cwd];
+      const useModel = m ?? resolved.model;
+      if (useModel) args.push('--model', useModel);
+      if (e ?? resolved.effort) args.push('--effort', e ?? resolved.effort);
+      if (env.BENCH_AGENT_SKILLS_DIR) args.push('--skills-dir', env.BENCH_AGENT_SKILLS_DIR);
+      for (const d of addDirs) args.push('--add-dir', d);
+      return args;
+    },
 
-  buildArgs(input, { model, effort } = {}) {
-    // `-a` (trust-all-tools) is the counterpart of Claude's bypassPermissions and is REQUIRED here:
-    // authoring runs kiro with `--trust-tools=` so it cannot touch the repo, but an evaluation must
-    // let the agent write or there is no diff to score.
-    // `-w never` is required too — auto-detected wrapping folds long lines and corrupts output.
-    const args = ['chat', '--no-interactive', '-a', '-w', 'never'];
-    if (model) args.push('--model', model);
-    if (effort) args.push('--effort', effort);
-    args.push(input);
-    return args;
-  },
+    /** One trial, retried while the provider is overloaded or rate-limiting (not the task failing). */
+    run(input, cwd, opts = {}) {
+      let r = this.runOnce(input, cwd, opts);
+      for (let i = 0; i < retries && r.envFailed; i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+        r = this.runOnce(input, cwd, opts);
+      }
+      return r;
+    },
 
-  run(input, cwd, { addDirs = [], model, env = {} } = {}) {
-    const args = this.buildArgs(input, { model });
-    // Written for the run and removed after it, so it never reaches the scored diff.
-    const steering = addDirs.length ? join(cwd, KIRO_WORKSPACE_STEERING) : null;
-    if (steering) { mkdirSync(join(steering, '..'), { recursive: true }); writeFileSync(steering, kiroWorkspaceSteering(addDirs)); }
-    const startedAt = Date.now();
-    // spawnSync, NOT execFileSync: the credits footer is on STDERR, and execFileSync only returns
-    // stdout on success — stderr is reachable there only via the error object, so every successful
-    // run reported "spend unknown". Observed live before this was fixed.
-    const bin = this.resolveBinary();
-    // Kiro prints no tool log, but it writes one: the session transcript under HOME. Note which
-    // sessions exist BEFORE the run, so the one this run wrote can be told apart afterwards.
-    const sessionsDir = join(env.HOME || homedir(), '.kiro', 'sessions', 'cli');
-    const before = new Set(kiroSessionFiles(sessionsDir));
-    let res;
-    try {
-      res = spawnSync(bin, args, {
-        cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env },
+    runOnce(input, cwd, { addDirs = [], model: m, env = {}, provider: p, effort: e } = {}) {
+      const prov = canonicalProviderId(p ?? resolved.provider);
+      const useModel = m ?? resolved.model ?? null;
+      const args = this.buildArgs(cwd, { addDirs, env, model: useModel, provider: prov, effort: e });
+      // The key of THIS trial's provider is the only secret the child holds; the trial's own env
+      // (per-run HOME, git push-block, stand-ins) rides on top. Tool processes get no secret at all.
+      const childEnv = { ...scopeSecrets(baseEnv, [keyEnvFor(prov)]), ...env };
+      delete childEnv.BENCH_AGENT_SKILLS_DIR;
+      const startedAt = Date.now();
+      const res = spawnSync(process.execPath, args, {
+        cwd: REPO_ROOT, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: childEnv, timeout: AGENT_PROCESS_TIMEOUT_MS,
       });
-    } finally {
-      if (steering) rmSync(steering, { force: true });
-    }
-    const stdout = res.stdout || '';
-    const stderr = res.stderr || '';
-    const notFound = res.error?.code === 'ENOENT';
-    const started = !notFound;
-    const failure = notFound
-      ? `could not start the agent: "${bin}" was not found on PATH. Set BENCH_KIRO_BIN to its `
-        + `absolute path (get it with: command -v kiro).`
-      : res.error ? res.error.message
-        : (res.status !== 0 ? `exited with status ${res.status}` : null);
-    // Credits ride on stderr; stdout is checked too so a CLI version that moves the footer does not
-    // silently turn real spend into "unknown".
-    // Where the run was recorded: the data store's conversation row (a headless run), else a
-    // session file (the interactive store). Usage from the same record — exact credits and turns —
-    // and the stderr footer only when neither carries it.
-    if (started && res.status !== 0 && AUTH_FAILURE_RE.test(`${stderr}\n${stripAnsi(stdout)}`.slice(0, 4000))) {
-      return { authFailed: true, usage: null, durationMs: Date.now() - startedAt, failure: 'the harness lost its login (kiro-cli)', started, model: model || null, spendUnit: 'credits', commands: null, skillCalls: null, transcript: null };
-    }
-    const convs = started ? kiroRunConversations(kiroDataDb(env.HOME || homedir(), { ...process.env, ...env }), cwd, startedAt - 1000) : null;
-    const fromDb = convs?.length ? convs.map(kiroConversationSteps) : null;
-    const sessions = started && !fromDb ? kiroRunSessions(sessionsDir, before, cwd) : [];
-    const transcript = fromDb ? fromDb.flatMap((x) => x.steps) : sessions.length ? sessions.flatMap((x) => kiroStepsFromJsonl(x.jsonl)) : null;
-    const footer = parseCredits(stderr) ?? parseCredits(stripAnsi(stdout));
-    const dbUsage = fromDb?.every((x) => x.usage) ? fromDb.reduce((acc, x) => ({
-      ...x.usage, credits: Math.round(((acc?.credits ?? 0) + x.usage.credits) * 1e4) / 1e4, turns: (acc?.turns ?? 0) + x.usage.turns,
-    }), null) : null;
-    const usage = dbUsage ?? kiroUsageFromSessions(sessions)
-      ?? (footer == null ? null : { credits: footer, costUsd: null, spendUnit: 'credits', turns: null, total: null });
-    return {
-      // `costUsd: null` is deliberate and must stay null. Kiro bills credits, and rendering an
-      // unknown dollar cost as 0 would be a false claim of a free measurement.
-      usage,
-      durationMs: Date.now() - startedAt,
-      failure,
-      started,
-      model: model || null,
-      spendUnit: 'credits',
-      // Read back from the session transcript Kiro wrote (kiroRunTranscript). When none is found the
-      // commands are UNKNOWN — forbiddenCommands reports unmeasured rather than a pass.
-      commands: commandsFromSteps(transcript),
-      skillCalls: skillCallsFromSteps(transcript),
-      transcript,
-    };
-  },
-};
+      const stdout = res.stdout || '';
+      const stderr = res.stderr || '';
+      const started = res.error?.code !== 'ENOENT';
+      const result = resultFromStream(stdout);
+      let failure = null;
+      if (!started) failure = `could not start the agent: node (${process.execPath}) or ${runScript} was not found.`;
+      else if (res.error) failure = res.error.message;
+      else if (res.status !== 0) failure = `exited with status ${res.status}${stderr.trim() ? `: ${stderr.trim().split('\n')[0].slice(0, 200)}` : ''}`;
+      else if (result?.is_error && result.subtype === 'error_error') failure = String(result.result ?? '').slice(0, 300) || 'the model call failed';
+      let usage = null;
+      try { usage = parseClaudeUsage(result); } catch { /* unparseable => unknown, not zero */ }
+      const ms = result?.ms_agent ?? {};
+      const stamps = {
+        harness: prov,
+        provider: prov,
+        loopVersion: ms.loopVersion ?? null,
+        sandbox: ms.sandbox ?? null,
+        stopReason: ms.stopReason ?? null,
+      };
+      const base = { usage, durationMs: Date.now() - startedAt, started, model: ms.model ?? useModel, spendUnit: 'usd', ...stamps };
+      const steps = started ? transcriptFromStream(stdout) : null;
+      const kind = started ? classify(result, { status: res.status, spawnError: res.error?.message }) : null;
+      if (kind === 'auth') {
+        return { ...base, authFailed: true, failure: `the provider rejected the key: ${`${result?.result ?? ''} ${failure ?? ''}`.trim().slice(0, 200)}`, commands: null, skillCalls: null, transcript: null };
+      }
+      if (kind === 'env') {
+        return { ...base, authFailed: true, envFailed: true, failure: `the provider is overloaded or rate-limiting: ${String(result?.result ?? '').slice(0, 300)}`, commands: null, skillCalls: null, transcript: null };
+      }
+      // Failed and produced no event at all: the loop never ran (a crash, bad usage). Measured nothing,
+      // and every later trial would fail the same way, so the runners stop on it.
+      if (started && failure && steps === null) {
+        return { ...base, authFailed: true, envFailed: true, failure: `the agent did not start a session: ${failure.slice(0, 300)}`, commands: null, skillCalls: null, transcript: null };
+      }
+      return {
+        ...base, failure, commands: started ? commandsFromSteps(steps) : null,
+        // From the steps WITH their results, so a failed read is not counted as a load.
+        skillCalls: started ? skillCallsFromSteps(steps) : null,
+        transcript: steps,
+      };
+    },
+  };
+}
 
-const ADAPTERS = { 'claude-code': claudeCode, 'kiro-cli': kiroCli };
-
-export function getHarness(id = DEFAULT_HARNESS) {
-  const adapter = ADAPTERS[id];
-  if (!adapter) throw new Error(`unknown harness "${id}" — expected one of: ${HARNESSES.join(', ')}`);
-  return adapter;
+/**
+ * The `agent` adapter. `id` is undefined / 'agent' (provider from BENCH_PROVIDER or the agent job) or a
+ * provider id (a runner's --harness override). The retired Claude Code and Kiro adapters are refused.
+ */
+export function getHarness(id, opts = {}) {
+  const wanted = id == null || id === AGENT_ADAPTER_ID ? null : canonicalProviderId(id);
+  if (wanted !== null && !HARNESSES.includes(wanted)) {
+    const retired = wanted === 'claude-code' || wanted === 'kiro-cli' ? ` ("${wanted}" is retired; the agent adapter runs the provider loop)` : '';
+    throw new Error(`unknown harness "${id}"${retired} — expected "agent" or one of: ${HARNESSES.join(', ')}`);
+  }
+  let config = opts.config;
+  if (config === undefined) {
+    try { config = opts.getConfig ? opts.getConfig() : getConfig(); } catch { config = {}; }
+  }
+  return createAgentAdapter({ ...opts, config: config ?? {}, provider: wanted });
 }
 
 /** Refuse up front rather than degrade mid-run. Called before any worktree or spend. */

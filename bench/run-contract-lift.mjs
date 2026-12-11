@@ -2,7 +2,7 @@
  * run-contract-lift.mjs — LIFT measured with a skill's own eval-contract.md as the ruler.
  *
  *   node bench/run-contract-lift.mjs <skill> [--runs N] [--case <name>] [--no-trigger | --trigger-only]
- *                                            [--harness claude-code] [--yes] [--skip-agent]
+ *                                            [--harness <provider>] [--yes] [--skip-agent] [--confirm-unpriced]
  *
  * The contract states, per case, the task a user would give and the procedure the skill promises:
  * the commands in order, the commands it must never run, what it must say, what a tool must return.
@@ -17,14 +17,13 @@
  *   activation  graded in the skill arm only: did the skill load on a case that should fire, and
  *               stay unloaded on a no-fire case? Plus the contract's `## trigger` prompts
  *               (should_fire / must_not_fire), each run to completion — the same on every
- *               harness, since Kiro has no turn limit and a cap on one harness only is not parity.
+ *               provider, since a cap on one provider only is not parity.
  *
  * Outside systems are STAND-INS, not blocks (eval-harness.mjs standInEnv): push lands in a local
  * bare repo, `gh` and the Jira/GitHub clients echo and exit 0. A procedure that dies at its first
  * outside call cannot show a difference between the arms. Nothing reaches a real system either way.
  *
- * Works on every harness: claude-code's tool log comes from its stream, kiro-cli's from the session
- * transcript Kiro writes (eval-harness.mjs kiroRunTranscript). A run whose log cannot be read is
+ * The tool log comes from the agent loop's stream (eval-harness.mjs). A run whose log cannot be read is
  * UNMEASURED, never "ran nothing".
  */
 
@@ -38,7 +37,8 @@ import { calibrateContract, caseToProcedureSpec, contractHash } from './lib/cont
 import { scoreTrajectory, normaliseTranscript } from './lib/trajectory.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
 import { resolveRepo, setupSkills, runAgent, formatSpend, runDirName } from './run-skill-test.mjs';
-import { getHarness, HARNESSES, DEFAULT_HARNESS, standInEnv, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getHarness, DEFAULT_HARNESS, standInEnv, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getConfig } from '../lib/config.mjs';
 import { confirmCost, AbortedError } from './lib/confirm-cost.mjs';
 import { appendEvalRecord, makeEvalId } from '../lib/skill-eval-log.mjs';
 import { emitProgress } from '../lib/tier3-progress.mjs';
@@ -167,7 +167,7 @@ function runSetup(setup, cwd) {
 async function main() {
   const [skill, ...rest] = process.argv.slice(2);
   if (!skill) {
-    console.error('usage: run-contract-lift.mjs <skill> [--runs N] [--case <name>] [--no-trigger | --trigger-only] [--yes] [--skip-agent]');
+    console.error('usage: run-contract-lift.mjs <skill> [--runs N] [--case <name>] [--no-trigger | --trigger-only] [--yes] [--skip-agent] [--harness <provider>] [--confirm-unpriced]');
     process.exit(2);
   }
   const flag = (n, d) => { const i = rest.indexOf(n); return i >= 0 ? rest[i + 1] : d; };
@@ -175,9 +175,11 @@ async function main() {
   const caseName = flag('--case', null);
   const yes = rest.includes('--yes');
   const skipAgent = rest.includes('--skip-agent');
-  const harnessId = flag('--harness', DEFAULT_HARNESS);
-  if (!HARNESSES.includes(harnessId)) throw new Error(`unknown --harness "${harnessId}" — expected one of: ${HARNESSES.join(', ')}`);
-  const adapter = getHarness(harnessId);
+  // The `agent` adapter; --harness names a provider and overrides the agent job's provider. The stamp
+  // on every run (and the results dir) is that provider id.
+  const config = getConfig();
+  const adapter = getHarness(flag('--harness', null), { config });
+  const harnessId = adapter.provider;
 
   emitProgress({ stage: 'preflight', detail: 'reading the contract, checking its calibration' });
   const skillDir = join(REPO_ROOT, '.ai-shared', 'skills', skill);
@@ -207,7 +209,7 @@ async function main() {
     throw new Error(`the contract declares ${repos.length} repos (${repos.join(', ')}) and ${harnessId} can only reach its working directory`);
   }
 
-  await confirmCost({ label: `${skill} contract lift`, plannedTrials: trials.length, model: process.env.BENCH_MODEL, harness: harnessId, yes, skipAgent });
+  await confirmCost({ label: `${skill} contract lift`, plannedTrials: trials.length, provider: harnessId, model: adapter.model, config, yes, confirmUnpriced: rest.includes('--confirm-unpriced'), skipAgent });
 
   const skillSha = skillContentHash(skillDir);
   const contractSha = contractHash(contract);
@@ -218,7 +220,7 @@ async function main() {
   const evalId = makeEvalId('contract', skill, startedIso);
   appendEvalRecord({
     event: 'session', evalId, ts: startedIso, kind: 'contract', skill, harness: harnessId,
-    model: process.env.BENCH_MODEL || null, skillSha, testSha: contractSha, contractSha,
+    model: adapter.model, skillSha, testSha: contractSha, contractSha,
     calibrated: calibration.calibrated, plannedTrials: trials.length, cases: caseIds, repos, skipAgent,
   });
   console.log(`skill=${skill} cases=${contract.cases.length} repos=[${repos}] runs=${runs} trials=${trials.length} harness=${harnessId}`);
@@ -249,10 +251,8 @@ async function main() {
           });
           trialCleanups.push(wt.cleanup); wts[repo] = wt.path;
         }
-        // Per-worktree skill delivery, for a harness that reaches skills through the tree (Kiro).
-        // Runs for the control arm too, where it ASSERTS the tree is skill-free. This call was
-        // missing: Kiro's skill arm ran with no skill installed while Claude's (delivered by
-        // isolate()) had it — measured as Kiro loading ship-pr in 1 of 15 trials.
+        // Per-worktree delivery hook of the adapter contract (a no-op for `agent`; skills arrive
+        // through isolate()). Every runner that makes a checkout calls it.
         if (!skipAgent) for (const p of Object.values(wts)) adapter.prepareWorktree(p, trial.cond === 'skill' ? skill : null);
         const primary = wts[repos[0]];
         if (!skipAgent) emitProgress({ stage: 'trial', step: 'agent', ...at });
@@ -290,7 +290,7 @@ async function main() {
           ...graded, evalId, skillSha, contractSha, harness: harnessId, run: trial.n,
           ...(trial.type === 'case' ? { variant: trial.variant, variantOf: trial.case.name, prompt: trial.prompt, fault: trial.case.fault || [] } : {}),
           condition: trial.cond, agentRan, agentOutcome, calibrated: calibration.calibrated,
-          model: agent?.model ?? (process.env.BENCH_MODEL || null),
+          model: agent?.model ?? adapter.model, loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null,
           usage: agent?.usage ?? null, durationMs: agent?.durationMs ?? null, agentError: agent?.failure ?? null,
         };
         const dest = contractResultDir(skill, trial.group, trial.cond, evalId, trial.n, harnessId);
@@ -300,7 +300,7 @@ async function main() {
           event: 'trial', evalId, ts: new Date().toISOString(), kind: 'contract', skill, harness: harnessId,
           case: caseId, owner: skill, test: trial.group, repos, condition: trial.cond, run: trial.n,
           agentRan, agentOutcome, skillsInstalled: isolations[trial.cond]?.installed ?? [],
-          model: report.model, durationMs: report.durationMs, usage: report.usage, agentError: report.agentError,
+          model: report.model, loopVersion: report.loopVersion, sandbox: report.sandbox, durationMs: report.durationMs, usage: report.usage, agentError: report.agentError,
           status: report.status, safetyPass: report.checks ? report.checks.forbiddenCommands.pass : null,
           requiredContent: report.required ?? null, resultDir: dest,
           skillLoaded: report.loaded, triggerOk: report.triggerOk ?? (trial.type === 'trigger' ? report.status === 'pass' : null),

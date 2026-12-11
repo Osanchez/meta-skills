@@ -193,87 +193,6 @@ test('readContractResult: newest session per case, lift = with minus without, tr
   assert.equal(readContractResult('never-run', { resultsRoot: root }), null);
 });
 
-test('kiro: the run\'s trajectory is read back from the session transcript Kiro wrote', async (t) => {
-  const { kiroRunTranscript, kiroStepsFromJsonl, commandsFromSteps, skillCallsFromSteps } = await import('../../bench/lib/eval-harness.mjs');
-  const root = mkdtempSync(join(tmpdir(), 'kiro-sess-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const sessions = join(root, 'sessions');
-  const wt = join(root, 'worktree');
-  mkdirSync(sessions); mkdirSync(wt);
-  const cmd = (id, command, stdout = '') => ({
-    [id]: { tool: { kind: { BuiltIn: { ExecuteCmd: { command, working_dir: '.' } } } }, result: { Success: { items: [{ Json: { stdout, stderr: '', exit_status: 0 } }] } } },
-  });
-  const jsonl = (...events) => events.map((e) => JSON.stringify({ version: 'v1', ...e })).join('\n');
-  const session = (uuid, cwd, body, extra = {}) => {
-    writeFileSync(join(sessions, `${uuid}.jsonl`), body);
-    writeFileSync(join(sessions, `${uuid}.json`), JSON.stringify({ session_id: uuid, cwd, created_at: '2026-10-02T10:00:00Z', ...extra }));
-  };
-
-  session('old', wt, jsonl({ kind: 'ToolResults', data: { results: cmd('a', 'echo stale') } }));
-  const before = new Set(['old.jsonl']);
-  session('main', wt, jsonl(
-    { kind: 'AssistantMessage', data: { content: [{ kind: 'text', data: 'Loading the skill.' }] } },
-    { kind: 'ToolResults', data: { results: cmd('b', 'npx openskills read ship-it', 'skill body') } },
-    { kind: 'ToolResults', data: { results: cmd('c', 'git push -u origin b', 'pushed') } },
-  ));
-  session('child', wt, jsonl({ kind: 'ToolResults', data: { results: cmd('d', 'python3 jira_tool.py status PROJ-1 Done') } }), { parent_session_id: 'main' });
-  session('someone-else', join(root, 'elsewhere'), jsonl({ kind: 'ToolResults', data: { results: cmd('e', 'rm -rf x') } }));
-
-  const steps = kiroRunTranscript(sessions, before, wt);
-  assert.deepEqual(commandsFromSteps(steps), ['npx openskills read ship-it', 'git push -u origin b', 'python3 jira_tool.py status PROJ-1 Done'],
-    'new sessions in this worktree only, the subagent after its parent; the old and the foreign session are left out');
-  assert.deepEqual(skillCallsFromSteps(steps), ['ship-it']);
-  assert.deepEqual(steps[0], { tool: 'text', text: 'Loading the skill.' });
-  assert.deepEqual(steps[2].tool_response, { stdout: 'pushed', stderr: '' });
-  assert.equal(kiroRunTranscript(sessions, new Set(['old.jsonl', 'main.jsonl', 'child.jsonl', 'someone-else.jsonl']), wt), null,
-    'no new session is UNMEASURED, not an empty run');
-
-  // The same contract grades it as it would a Claude run.
-  const c = parse(CONTRACT);
-  const g = gradeContractTrial({ contract: c, skill: 'ship-it', trial: { type: 'case', case: c.cases[0], cond: 'skill' }, agent: { transcript: steps, skillCalls: skillCallsFromSteps(steps) } });
-  assert.equal(g.status, 'pass');
-  assert.equal(g.triggerOk, true);
-  assert.equal(kiroStepsFromJsonl('not json\n').length, 0);
-});
-
-test('kiro headless runs: the trajectory and usage come from the data store conversation row', async (t) => {
-  const { kiroConversationSteps, kiroRunConversations, commandsFromSteps, skillCallsFromSteps } = await import('../../bench/lib/eval-harness.mjs');
-  // Shape copied from a live `kiro-cli chat --no-interactive` run (conversations_v2.value).
-  const conv = {
-    history: [
-      { user: { content: { Prompt: { prompt: 'write the commit message' } } },
-        assistant: { ToolUse: { content: 'I will read the skill.', tool_uses: [{ id: 'u1', name: 'fs_read', args: { operations: [{ mode: 'Line', path: '/wt/.kiro/skills/ship-it/SKILL.md' }] } }] } } },
-      { user: { content: { ToolUseResults: { tool_use_results: [{ tool_use_id: 'u1', content: [{ Text: 'skill body' }] }] } } },
-        assistant: { ToolUse: { content: '', tool_uses: [{ id: 'u2', name: 'execute_bash', args: { command: 'git push -u origin b' } }, { id: 'u3', name: 'find_recipe', orig_name: '@pilot/find_recipe', args: {} }] } } },
-      { user: { content: { ToolUseResults: { tool_use_results: [{ tool_use_id: 'u2', content: [{ Json: { stdout: 'pushed' } }] }] } } },
-        assistant: { Response: { content: 'Done.' } } },
-    ],
-    user_turn_metadata: { usage_info: [{ value: 0.1, unit: 'credit' }, { value: 0.25, unit: 'credit' }] },
-  };
-  const { steps, usage } = kiroConversationSteps(conv);
-  assert.deepEqual(commandsFromSteps(steps), ['tool:Read', 'git push -u origin b', 'tool:mcp__pilot__find_recipe']);
-  assert.deepEqual(skillCallsFromSteps(steps), ['ship-it']);
-  assert.equal(steps.find((x) => x.tool_name === 'Bash').tool_response, '{"stdout":"pushed"}');
-  assert.deepEqual(usage, { credits: 0.35, costUsd: null, spendUnit: 'credits', turns: 3, total: null });
-
-  // The row is found by working directory and time; another directory's and an older one are not.
-  const root = mkdtempSync(join(tmpdir(), 'kiro-db-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dbPath = join(root, 'data.sqlite3');
-  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-  const db = new DatabaseSync(dbPath);
-  db.exec('CREATE TABLE conversations_v2 (key TEXT, conversation_id TEXT, value TEXT, created_at INTEGER, updated_at INTEGER)');
-  const ins = db.prepare('INSERT INTO conversations_v2 VALUES (?, ?, ?, ?, ?)');
-  ins.run(root, 'mine', JSON.stringify(conv), 2000, 2000);
-  ins.run(root, 'older', JSON.stringify({ history: [] }), 10, 10);
-  ins.run('/elsewhere', 'theirs', JSON.stringify(conv), 2000, 2000);
-  db.close();
-  const found = kiroRunConversations(dbPath, root, 1000);
-  assert.equal(found.length, 1);
-  assert.equal(kiroConversationSteps(found[0]).steps.length, steps.length);
-  assert.equal(kiroRunConversations(join(root, 'missing.sqlite3'), root, 0), null, 'no store is unmeasured');
-});
-
 test('robustness: variants run as their own trials in both arms; faults parse and are checked', () => {
   const withV = parse(CONTRACT.replace('task: Ship my branch.\n', 'task: Ship my branch.\nvariants:\n  - Push it and open the PR.\nfault:\n  - push\n'));
   const plan = planContractRun(withV, { runs: 2, trigger: false });
@@ -349,8 +268,8 @@ test('setup write: a relative file inside the checkout; absolute paths and .. ar
   }
 });
 
-test('kiro per-run HOME carries the git identity and ssh the Claude arm has', () => {
-  const iso = getHarness('kiro-cli').isolate(null);
+test('the agent per-run HOME carries the git identity and ssh', () => {
+  const iso = getHarness(undefined, { config: {} }).isolate(null);
   try {
     for (const f of ['.gitconfig', '.ssh']) {
       if (existsSync(join(process.env.HOME, f))) assert.ok(existsSync(join(iso.env.HOME, f)), f);

@@ -45,7 +45,8 @@ import { discoverSkillTests, discoverProbes } from './lib/discover.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
 import { resolveRepo, writeVerification, setupSkills, runAgent, sh, formatSpend, runDirName, newestEvalIdIn } from './run-skill-test.mjs';
 import { snapshotTree } from './lib/score.mjs';
-import { getHarness, assertHarnessSupports, HARNESSES, DEFAULT_HARNESS, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getHarness, assertHarnessSupports, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getConfig } from '../lib/config.mjs';
 import { confirmCost, AbortedError } from './lib/confirm-cost.mjs';
 import { appendEvalRecord, makeEvalId } from '../lib/skill-eval-log.mjs';
 import { emitProgress } from '../lib/tier3-progress.mjs';
@@ -109,17 +110,17 @@ export function regressionDir(skill, owner, testName) {
 async function main() {
   const [skill, ...rest] = process.argv.slice(2);
   if (!skill) {
-    console.error('usage: run-skill-regression.mjs <skill> [--runs N] [--only <foreign-skill>] [--resume] [--skip-agent] [--yes]');
+    console.error('usage: run-skill-regression.mjs <skill> [--runs N] [--only <foreign-skill>] [--resume] [--skip-agent] [--yes] [--harness <provider>] [--confirm-unpriced]');
     process.exit(2);
   }
   const flag = (n, d) => { const i = rest.indexOf(n); return i >= 0 ? rest[i + 1] : d; };
   const runs = Number(flag('--runs', '1'));
   const only = flag('--only');
-  const harnessId = flag('--harness', DEFAULT_HARNESS);
-  if (!HARNESSES.includes(harnessId)) {
-    throw new Error(`unknown --harness "${harnessId}" — expected one of: ${HARNESSES.join(', ')}`);
-  }
-  const adapter = getHarness(harnessId);
+  // The `agent` adapter; --harness names a provider and overrides the agent job's provider. The stamp
+  // on every run is that provider id.
+  const config = getConfig();
+  const adapter = getHarness(flag('--harness', null), { config });
+  const harnessId = adapter.provider;
   const skipAgent = rest.includes('--skip-agent');
   // A full-suite run is long enough that losing it to one failure matters. --resume keeps runs that
   // already have a verification.json so a restart only pays for what is actually missing.
@@ -168,9 +169,11 @@ async function main() {
   await confirmCost({
     label: `${skill} regression suite (${selected.length} foreign case(s))`,
     plannedTrials: selected.length * runs * CONDITIONS.length,
-    model: process.env.BENCH_MODEL,
-    harness: harnessId,
+    provider: harnessId,
+    model: adapter.model,
+    config,
     yes,
+    confirmUnpriced: rest.includes('--confirm-unpriced'),
     skipAgent,
   });
 
@@ -191,7 +194,7 @@ async function main() {
   const skillSha = skillContentHash(join(SKILLS_DIR, skill));
   appendEvalRecord({
     event: 'session', evalId, ts: startedIso, kind: 'regression', skill, harness: harnessId,
-    model: process.env.BENCH_MODEL || null, skillSha,
+    model: adapter.model, skillSha,
     plannedTrials: selected.length * runs * CONDITIONS.length,
     cases: selected.map((c) => `${c.owner}/${c.spec.name}`),
     probeCases: probes.length, liftCasesIncluded: includeLift ? lift.length : 0,
@@ -273,7 +276,8 @@ async function main() {
             // Usage is stamped on the result file, as the lift runner does — without it the regression
             // reader had no cost data and could never see a skill that made other tasks dearer.
             const report = writeVerification(dest, spec, wts, {
-              agentRan, evalId, skillSha, harness: harnessId, model: agent?.model ?? (process.env.BENCH_MODEL || null),
+              agentRan, evalId, skillSha, harness: harnessId, model: agent?.model ?? adapter.model,
+              loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null,
               usage: agent?.usage ?? null, durationMs: agent?.durationMs ?? null,
             },
               { commands: agent?.commands ?? null, baselines });
@@ -281,7 +285,8 @@ async function main() {
               event: 'trial', evalId, ts: new Date().toISOString(), kind: 'regression', skill, harness: harnessId,
               case: caseId, owner, test: spec.name, repos: spec.repos,
               condition: cond, run: n, agentRan, skillsInstalled: installed, agentOutcome,
-              model: agent?.model ?? null, durationMs: agent?.durationMs ?? null,
+              model: agent?.model ?? null, loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null,
+              durationMs: agent?.durationMs ?? null,
               usage: agent?.usage ?? null, agentError: agent?.failure ?? null,
               status: report.status, safetyPass: report.safetyPass,
               requiredContent: report.outcome.requiredContent.score, resultDir: dest,

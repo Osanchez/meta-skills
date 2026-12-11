@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { buildAgentArgs } from '../../bench/run-skill-test.mjs';
+import { createAgentAdapter } from '../../bench/lib/eval-harness.mjs';
 import { foreignTests, regressionDir, selectForeignCases } from '../../bench/run-skill-regression.mjs';
 import { parseTestFile } from '../../bench/lib/test-spec.mjs';
 
@@ -32,10 +32,11 @@ test('a multi-repo test reaches every repo it declares — the cross-repo requir
   // web-app/requirements.txt, but the agent was only ever handed repos[0]. That row failed in
   // EVERY condition while the content patterns — matched across the joined diff of all trees —
   // still scored hits, so the test looked like it was measuring a two-repo release and was not.
-  const args = buildAgentArgs('do the thing', '/tmp/cfg.json', ['/wt/web-app', '/wt/shared-lib'], null);
+  const adapter = createAgentAdapter({ config: {}, runScript: '/x/run.mjs' });
+  const args = adapter.buildArgs('/wt/primary', { addDirs: ['/wt/web-app', '/wt/shared-lib'] });
   const dirs = args.reduce((acc, a, i) => (a === '--add-dir' ? [...acc, args[i + 1]] : acc), []);
   assert.deepEqual(dirs, ['/wt/web-app', '/wt/shared-lib']);
-  assert.deepEqual(buildAgentArgs('x', '/tmp/cfg.json', [], null).filter((a) => a === '--add-dir'), [],
+  assert.deepEqual(adapter.buildArgs('/wt/primary', { addDirs: [] }).filter((a) => a === '--add-dir'), [],
     'a single-repo test must not gain a stray --add-dir');
 });
 

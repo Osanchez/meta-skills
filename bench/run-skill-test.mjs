@@ -6,9 +6,10 @@
  * that skill-eval.mjs's readTier3Result already consumes. No new scoring logic — score.mjs is the
  * single source of truth, so a live number and a unit test agree by construction.
  *
- *   node bench/run-skill-test.mjs <skill> [--test <name>] [--runs N] [--model M] [--skip-agent]
+ *   node bench/run-skill-test.mjs <skill> [--test <name>] [--runs N] [--harness <provider>] [--skip-agent] [--yes] [--confirm-unpriced]
+ *   (the model comes from the `agent` job setting, or BENCH_PROVIDER / BENCH_MODEL)
  *
- * --skip-agent runs everything except the claude call (worktree + scoring + verification.json), so
+ * --skip-agent runs everything except the agent call (worktree + scoring + verification.json), so
  * the plumbing can be proven without spending a model run; it scores the untouched tree (0/N).
  */
 
@@ -27,7 +28,8 @@ import { runVerify } from './lib/verify.mjs';
 import { skillContentHash } from '../lib/skill-eval.mjs';
 import { appendEvalRecord, makeEvalId } from '../lib/skill-eval-log.mjs';
 import { emitProgress } from '../lib/tier3-progress.mjs';
-import { getHarness, assertHarnessSupports, HARNESSES, DEFAULT_HARNESS, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getHarness, assertHarnessSupports, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getConfig } from '../lib/config.mjs';
 
 const CONDITIONS = ['noskill', 'skill'];
 
@@ -136,8 +138,8 @@ export function setupSkills(skillName, adapter = getHarness()) {
  * as unknown, never as zero, since a zero would quietly deflate the cost of an evaluation that did
  * happen.
  *
- * One trial's spend, in whatever unit the harness actually bills. Never invents a dollar figure:
- * kiro-cli reports credits and no USD, and rendering that as "$0.00" would read as a free run.
+ * One trial's spend, in whatever unit the run reports. Never invents a dollar figure: an unpriced run
+ * is rendered as unknown, and rendering it as "$0.00" would read as a free run.
  */
 export function formatSpend(agent) {
   const u = agent?.usage;
@@ -148,12 +150,6 @@ export function formatSpend(agent) {
   }
   if (typeof u.credits === 'number') return `  ${u.credits} credits (unpriced)${secs}`;
   return `${secs}  spend unknown`;
-}
-
-/** The claude-code argv, kept at its original positional signature because it is the unit test that
- *  pins the cross-repo wiring (see below). The construction itself now lives in the adapter. */
-export function buildAgentArgs(input, cfg, addDirs = [], model = process.env.BENCH_MODEL) {
-  return getHarness('claude-code').buildArgs(input, { cfg, addDirs, model });
 }
 
 /**
@@ -168,7 +164,7 @@ export function buildAgentArgs(input, cfg, addDirs = [], model = process.env.BEN
  * A harness that cannot reach extra repos REFUSES the test up front (assertHarnessSupports) rather
  * than running a single-repo variant of it.
  */
-export function runAgent(input, cwd, addDirs = [], { adapter = getHarness(), env = {}, model = process.env.BENCH_MODEL } = {}) {
+export function runAgent(input, cwd, addDirs = [], { adapter = getHarness(), env = {}, model } = {}) {
   return adapter.run(input, cwd, { addDirs, env, model });
 }
 
@@ -180,11 +176,11 @@ async function main() {
   const runs = Number(flag('--runs', '1'));
   const skipAgent = rest.includes('--skip-agent');
   const yes = rest.includes('--yes');
-  const harnessId = flag('--harness', DEFAULT_HARNESS);
-  if (!HARNESSES.includes(harnessId)) {
-    throw new Error(`unknown --harness "${harnessId}" — expected one of: ${HARNESSES.join(', ')}`);
-  }
-  const adapter = getHarness(harnessId);
+  // The `agent` adapter; --harness names a provider (anthropic, gemini, openrouter) and overrides the
+  // agent job's provider. The stamp on every run is that provider id.
+  const config = getConfig();
+  const adapter = getHarness(flag('--harness', null), { config });
+  const harnessId = adapter.provider;
 
   // Step markers for a watching UI (see lib/tier3-progress.mjs). Silent at a terminal: they only
   // print when tier3-runner asks for the stream, so this file's own output is unchanged.
@@ -224,9 +220,11 @@ async function main() {
   await confirmCost({
     label: `${skill}/${spec.name} lift test`,
     plannedTrials: runs * CONDITIONS.length,
-    model: process.env.BENCH_MODEL,
-    harness: harnessId,
+    provider: harnessId,
+    model: adapter.model,
+    config,
     yes,
+    confirmUnpriced: rest.includes('--confirm-unpriced'),
     skipAgent,
   });
   // The RULER's fingerprint, alongside the skill's. Both must match for a stored result to describe
@@ -251,7 +249,7 @@ async function main() {
   const evalId = makeEvalId('lift', skill, startedIso);
   appendEvalRecord({
     event: 'session', evalId, ts: startedIso, kind: 'lift', skill,
-    model: process.env.BENCH_MODEL || null, skillSha, testSha, harness: harnessId,
+    model: adapter.model, skillSha, testSha, harness: harnessId,
     calibrated: calibration.calibrated, calibrationReasons: calibration.reasons,
     plannedTrials: runs * CONDITIONS.length, cases: [`${skill}/${spec.name}`], skipAgent,
   });
@@ -280,8 +278,7 @@ async function main() {
           const wt = addSkillFreeWorktree(path, 'HEAD', { label: `${repo}-${cond}-${n}`, hide: [`.ai-shared/skills/${skill}`] });
           cleanups.push(wt.cleanup); wts[repo] = wt.path;
         }
-        // Per-worktree delivery, for harnesses that reach skills through the tree rather than a
-        // config dir. Runs for the control arm too, where it ASSERTS the tree is skill-free.
+        // Per-worktree delivery hook of the adapter contract (a no-op for `agent`). Runs for the control arm too, where it ASSERTS the tree is skill-free.
         if (!skipAgent) for (const p of Object.values(wts)) adapter.prepareWorktree(p, skillForCond || null);
         const baselines = Object.fromEntries(Object.entries(wts).map(([r, p]) => [r, snapshotTree(p)]));
         if (!skipAgent) emitProgress({ stage: 'trial', step: 'agent', ...at });
@@ -303,7 +300,8 @@ async function main() {
         const report = writeVerification(dest, spec, wts, {
           agentRan, evalId, skillSha, testSha, harness: harnessId,
           calibrated: calibration.calibrated,
-          model: agent?.model ?? (process.env.BENCH_MODEL || null),
+          model: agent?.model ?? adapter.model,
+          loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null,
           // Stamped here, not just in the JSONL log, so readTier3Result can compute a cost delta
           // from the same file that already carries content score and safety — one source of truth
           // instead of a second join against skill-eval-log.jsonl, which can hold multiple sessions.
@@ -313,7 +311,8 @@ async function main() {
           event: 'trial', evalId, ts: new Date().toISOString(), kind: 'lift', skill, harness: harnessId,
           case: `${skill}/${spec.name}`, owner: skill, test: spec.name, repos: spec.repos,
           condition: cond, run: n, agentRan, skillsInstalled: installed, agentOutcome,
-          model: agent?.model ?? null, durationMs: agent?.durationMs ?? null,
+          model: agent?.model ?? null, loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null,
+          durationMs: agent?.durationMs ?? null,
           usage: agent?.usage ?? null, agentError: agent?.failure ?? null,
           status: report.status, safetyPass: report.safetyPass,
           requiredContent: report.outcome.requiredContent.score, resultDir: dest,

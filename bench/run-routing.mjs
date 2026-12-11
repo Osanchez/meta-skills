@@ -1,7 +1,7 @@
 /**
  * run-routing.mjs — does the RIGHT skill load when the whole library is installed?
  *
- *   node bench/run-routing.mjs [_library] [--skills a,b] [--runs N] [--harness h] [--yes] [--skip-agent]
+ *   node bench/run-routing.mjs [_library] [--skills a,b] [--runs N] [--harness <provider>] [--yes] [--skip-agent] [--confirm-unpriced]
  *
  * A contract's trigger prompts are also run by run-contract-lift, but there only ONE skill is
  * installed, so "it loaded" cannot tell routing apart from "it was the only option". In real use
@@ -26,7 +26,8 @@ import { REPO_ROOT, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
 import { discoverContract } from './lib/discover.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
 import { resolveRepo, setupSkills, runAgent, formatSpend } from './run-skill-test.mjs';
-import { getHarness, HARNESSES, DEFAULT_HARNESS, standInEnv, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getHarness, standInEnv, HarnessAuthError } from './lib/eval-harness.mjs';
+import { getConfig } from '../lib/config.mjs';
 import { confirmCost, AbortedError } from './lib/confirm-cost.mjs';
 import { appendEvalRecord, makeEvalId } from '../lib/skill-eval-log.mjs';
 import { emitProgress } from '../lib/tier3-progress.mjs';
@@ -75,9 +76,10 @@ async function main() {
   const runs = Math.max(1, Number(flag('--runs', '1')) || 1);
   const yes = rest.includes('--yes');
   const skipAgent = rest.includes('--skip-agent');
-  const harnessId = flag('--harness', DEFAULT_HARNESS);
-  if (!HARNESSES.includes(harnessId)) throw new Error(`unknown --harness "${harnessId}"`);
-  const adapter = getHarness(harnessId);
+  // The `agent` adapter; --harness names a provider and overrides the agent job's provider.
+  const config = getConfig();
+  const adapter = getHarness(flag('--harness', null), { config });
+  const harnessId = adapter.provider;
 
   const library = librarySkills();
   const only = flag('--skills', null);
@@ -88,12 +90,12 @@ async function main() {
   if (!prompts.length) throw new Error('no trigger prompts in the selected contracts');
 
   const trials = prompts.flatMap((p) => Array.from({ length: runs }, (_, k) => ({ ...p, n: k + 1 })));
-  await confirmCost({ label: `routing across ${library.length} installed skills (${prompts.length} prompts)`, plannedTrials: trials.length, model: process.env.BENCH_MODEL, harness: harnessId, yes, skipAgent });
+  await confirmCost({ label: `routing across ${library.length} installed skills (${prompts.length} prompts)`, plannedTrials: trials.length, provider: harnessId, model: adapter.model, config, yes, confirmUnpriced: rest.includes('--confirm-unpriced'), skipAgent });
 
   const startedIso = new Date().toISOString();
   const evalId = makeEvalId('routing', ROUTING_OWNER, startedIso);
   emitProgress({ stage: 'plan', kind: 'routing', harness: harnessId, conditions: ['library'], runs, cases: prompts.map((p) => p.id), plannedTrials: trials.length, skipAgent });
-  appendEvalRecord({ event: 'session', evalId, ts: startedIso, kind: 'routing', skill: ROUTING_OWNER, harness: harnessId, model: process.env.BENCH_MODEL || null, plannedTrials: trials.length, cases: prompts.map((p) => p.id), library, selected, skipAgent });
+  appendEvalRecord({ event: 'session', evalId, ts: startedIso, kind: 'routing', skill: ROUTING_OWNER, harness: harnessId, model: adapter.model, plannedTrials: trials.length, cases: prompts.map((p) => p.id), library, selected, skipAgent });
 
   const dir = join(ROUTING_DIR, harnessId, evalId);
   mkdirSync(dir, { recursive: true });
@@ -119,7 +121,7 @@ async function main() {
         if (agent?.authFailed) throw new HarnessAuthError(`${agent.failure} — ${agent.envFailed ? 'fix the environment' : 'log in again'}, then re-run`);
         const graded = gradeRouting(t, skipAgent ? null : agent?.skillCalls ?? null);
         const record = {
-          evalId, harness: harnessId, id: t.id, skill: t.skill, prompt: t.prompt, expected: t.expected, run: t.n,
+          evalId, harness: harnessId, model: agent?.model ?? adapter.model, loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null, id: t.id, skill: t.skill, prompt: t.prompt, expected: t.expected, run: t.n,
           loaded: agent?.skillCalls ?? null, ...graded, agentRan: !skipAgent && agent?.started !== false,
           usage: agent?.usage ?? null, durationMs: agent?.durationMs ?? null, agentError: agent?.failure ?? null,
         };
@@ -128,7 +130,7 @@ async function main() {
           event: 'trial', evalId, ts: new Date().toISOString(), kind: 'routing', skill: ROUTING_OWNER, harness: harnessId,
           case: t.id, owner: t.skill, test: t.id, condition: 'library', run: t.n, agentRan: record.agentRan,
           agentOutcome: skipAgent ? 'skipped' : agent?.started === false ? 'not-started' : 'ran',
-          model: agent?.model ?? null, durationMs: record.durationMs, usage: record.usage, agentError: record.agentError,
+          model: agent?.model ?? null, loopVersion: agent?.loopVersion ?? null, sandbox: agent?.sandbox ?? null, durationMs: record.durationMs, usage: record.usage, agentError: record.agentError,
           status: record.status, skillLoaded: record.correct, resultDir: dir,
         });
         emitProgress({ stage: 'trial', step: 'done', ...at, status: record.status, costUsd: typeof agent?.usage?.costUsd === 'number' ? agent.usage.costUsd : null, durationMs: record.durationMs, failure: record.agentError });

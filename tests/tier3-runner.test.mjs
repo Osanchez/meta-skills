@@ -190,3 +190,41 @@ test('tier3ChildEnv takes BENCH_MODEL from evaluation.agentModel when unset, and
   assert.equal(tier3ChildEnv({ evaluation: {} }, {}).BENCH_MODEL, undefined, 'no config value, no variable');
   assert.equal(tier3ChildEnv(cfg, {}).BENCH_PROGRESS_STREAM, '1');
 });
+
+test('tier3ChildEnv gives the child ONLY the agent provider\'s key and drops every other secret', async () => {
+  const { tier3ChildEnv } = await import('../lib/tier3-runner.mjs');
+  const base = {
+    PATH: '/bin', HOME: '/h', METASKILLS_STATE_DIR: '/state',
+    ANTHROPIC_API_KEY: 'sk-ant', GEMINI_API_KEY: 'AIza', OPENROUTER_API_KEY: 'sk-or', GH_TOKEN: 'ghp', GITHUB_TOKEN: 'ghp2',
+    JIRA_API_TOKEN: 'j', SOME_SECRET: 's',
+  };
+  const a = tier3ChildEnv({}, base);
+  assert.equal(a.ANTHROPIC_API_KEY, 'sk-ant');
+  for (const k of ['GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'JIRA_API_TOKEN', 'SOME_SECRET']) assert.equal(k in a, false, `${k} is dropped`);
+  assert.equal(a.PATH, '/bin', 'what it needs to run stays');
+  assert.equal(a.METASKILLS_STATE_DIR, '/state');
+  assert.equal(a.BENCH_PROGRESS_STREAM, '1');
+  assert.equal(a.BENCH_PROVIDER, 'anthropic');
+
+  const g = tier3ChildEnv({ models: { agent: { provider: 'gemini', model: 'gemini-4-neon' }, judge: { provider: 'gemini' } } }, base);
+  assert.equal(g.GEMINI_API_KEY, 'AIza');
+  assert.equal('ANTHROPIC_API_KEY' in g, false);
+  assert.equal(g.BENCH_PROVIDER, 'gemini');
+});
+
+test('tier3ChildEnv also keeps the judge job\'s key when the judge runs on another provider', async () => {
+  const { tier3ChildEnv } = await import('../lib/tier3-runner.mjs');
+  const base = { PATH: '/bin', ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g', OPENROUTER_API_KEY: 'o' };
+  const e = tier3ChildEnv({ models: { judge: { provider: 'gemini' } } }, base);
+  assert.deepEqual(['ANTHROPIC_API_KEY' in e, 'GEMINI_API_KEY' in e, 'OPENROUTER_API_KEY' in e], [true, true, false]);
+});
+
+test('tier3ChildEnv: an explicit BENCH_PROVIDER decides the key, and the configured model is not carried to another provider', async () => {
+  const { tier3ChildEnv } = await import('../lib/tier3-runner.mjs');
+  const base = { ANTHROPIC_API_KEY: 'a', GEMINI_API_KEY: 'g', BENCH_PROVIDER: 'gemini' };
+  const e = tier3ChildEnv({ evaluation: { agentModel: 'claude-sonnet-5-5' } }, base);
+  assert.equal(e.GEMINI_API_KEY, 'g');
+  assert.equal('ANTHROPIC_API_KEY' in e, true, 'the judge job (anthropic by default) still needs its key');
+  assert.equal(e.BENCH_PROVIDER, 'gemini');
+  assert.equal(e.BENCH_MODEL, undefined, 'claude-sonnet-5-5 belongs to the configured provider, not gemini');
+});

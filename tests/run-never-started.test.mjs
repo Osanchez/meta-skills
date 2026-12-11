@@ -59,13 +59,12 @@ test('a session where the agent never launched logs FAILED and exits non-zero', 
   }
 });
 
-test('ENOENT is reported as a non-start, with the binary named and the fix stated', () => {
+test('a spawn that cannot start is reported as a non-start, with what was missing named', () => {
   const src = readFileSync(join(APP_ROOT, 'bench/lib/eval-harness.mjs'), 'utf8');
-  // `spawnSync claude ENOENT` is technically accurate and operationally useless — it was the only
+  // A bare `spawnSync ... ENOENT` is technically accurate and operationally useless — it was the only
   // trace the incident left, and it named neither the resolved path nor what to do about it.
-  assert.match(src, /could not start the agent: "\$\{bin\}" was not found on PATH/);
-  assert.match(src, /BENCH_CLAUDE_BIN/, 'the message names the override that fixes it');
-  assert.match(src, /started = e\.code !== 'ENOENT'/, 'and a non-start is flagged as one');
+  assert.match(src, /could not start the agent: node \(\$\{process\.execPath\}\) or \$\{runScript\} was not found/);
+  assert.match(src, /const started = res\.error\?\.code !== 'ENOENT'/, 'and a non-start is flagged as one');
 });
 
 test('serve.sh resolves the claude binary, not just node', () => {

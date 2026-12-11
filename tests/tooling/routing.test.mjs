@@ -26,17 +26,16 @@ test('routingPrompts reads every contract\'s trigger block; the library is every
   assert.ok(p.every((x) => x.skill === 'write-skill-contract' && x.id.startsWith('write-skill-contract::')));
 });
 
-test('isolation installs a whole library on both harnesses, and asserts exactly that set', () => {
+test('isolation installs a whole library on the agent adapter, and asserts exactly that set', () => {
   assert.deepEqual(skillSet(['b', 'a']), ['a', 'b']);
   assert.deepEqual(skillSet(null), []);
   const lib = ['write-regression-probe', 'write-skill-contract'];
-  const iso = getHarness('claude-code').isolate(lib);
-  try { assert.deepEqual(iso.installed, lib); } finally { iso.cleanup(); }
-  const wt = mkdtempSync(join(tmpdir(), 'route-wt-'));
+  const adapter = getHarness(undefined, { config: {} });
+  const iso = adapter.isolate(lib);
   try {
-    getHarness('kiro-cli').prepareWorktree(wt, lib);
-    for (const s of lib) assert.ok(existsSync(join(wt, '.kiro', 'skills', s, 'SKILL.md')));
-  } finally { rmSync(wt, { recursive: true, force: true }); }
+    assert.deepEqual(iso.installed, lib);
+    for (const s of lib) assert.ok(existsSync(join(iso.env.BENCH_AGENT_SKILLS_DIR, s, 'SKILL.md')));
+  } finally { iso.cleanup(); }
 });
 
 test('readRoutingResult: newest session per prompt, rates per skill and library, harnesses kept apart', (t) => {
