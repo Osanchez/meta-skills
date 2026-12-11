@@ -251,7 +251,7 @@
     "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). The default is Claude Sonnet 5.5 through the Anthropic API. A judge from the same model family as the agent is allowed, but it mostly measures agreement, so every result records familyCheck (same, different or agent-family-unknown). Pick a judge on another provider (for example Gemini) to get a different family.",
     "_agentModelNote": "LEGACY: the model the Tier-3 agent runs on. models.agent wins; this is read only when it is absent.",
     "agentModel": "claude-sonnet-5-5",
-    "_sandboxNote": "How Tier-3 agent runs are isolated: basic (default) = env allowlist only; uid = also run as a separate unprivileged user. Runs record the value used.",
+    "_sandboxNote": "How Tier-3 agent runs are isolated: basic = env allowlist only; uid = also run as a separate unprivileged user (the default in the container, basic elsewhere). Runs record the value used.",
     "sandbox": "basic",
     "judge": {
       "provider": "api",

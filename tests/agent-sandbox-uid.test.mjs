@@ -109,6 +109,19 @@ test('shareForAgent: dirs 2770, files g+rw, parents 0710, symlinks and other bit
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test('shareForAgent: 0700 ancestors (state/-like) all get g+x, other bits stay clear', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'ms-share-'));
+  try {
+    const a = join(tmp, 'a'); const b = join(a, 'b'); const wt = join(b, 'wt');
+    mkdirSync(wt, { recursive: true });
+    for (const d of [a, b, wt]) chmodSync(d, 0o700);
+    shareForAgent([wt], { tmpRoot: tmp });
+    assert.equal(mode(a), 0o710);
+    assert.equal(mode(b), 0o710);
+    assert.equal(mode(wt), 0o2770);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('adapter: isolate() and prepareWorktree() share dirs only in uid mode', () => {
   const wt = mkdtempSync(join(tmpdir(), 'ms-wt-'));
   let iso;
