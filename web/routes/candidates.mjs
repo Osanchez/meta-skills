@@ -89,7 +89,8 @@ function buildOverride(result, body) {
   }
 }
 
-export function registerCandidateRoutes(router, { sseHub }) {
+/** `chatCompletion` is a test seam for the workspace chat; production leaves it unset. */
+export function registerCandidateRoutes(router, { sseHub, chatCompletion = null }) {
   /** A funnel + plain-language diagnosis of what the pipeline's last run produced, and why the
    *  review queue is or isn't empty — surfaced as the Review page's top bar. */
   router.get('/api/pipeline/summary', async (req, res) => sendJson(res, 200, await pipelineSummary()));
@@ -635,7 +636,7 @@ export function registerCandidateRoutes(router, { sseHub }) {
         const turn = await skillChatTurn(candidate.id, {
           history: Array.isArray(body?.history) ? body.history : [],
           message,
-        }, { config, onProgress: (p) => sseHub?.publish(topic, 'progress', p) });
+        }, { config, chatCompletion, onProgress: (p) => sseHub?.publish(topic, 'progress', p) });
 
         let written = [];
         let undoId = null;

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   skillStatus, installSkill, uninstallSkill, updateInstalls, skillInstallSummary, noSkillsInstalled,
-  workflowStatus, installWorkflow, uninstallWorkflow, modStatus, installMod, uninstallMod, InstallError,
+  workflowStatus, installWorkflow, uninstallWorkflow, InstallError,
   INSTALL_MARKER, repoProjection, declaredRepos,
 } from '../../tooling/installs-lib.mjs';
 
@@ -167,47 +167,6 @@ test('workflows install per repo, keep the ownership marker, and leave a repo\'s
   assert.ok(!existsSync(join(repos[0].root, '.kiro/workflows/.ai-shared-source.json')));
   assert.equal(readFileSync(join(repos[2].root, '.kiro/workflows/flow.workflow.json'), 'utf8'), 'theirs');
   await assert.rejects(installWorkflow('flow', ['nowhere'], opts), InstallError);
-});
-
-test('mods install, update and uninstall through the claude CLI', async (t) => {
-  const s = sandbox(t);
-  mkdirSync(join(s.modsSrc, 'pane', '.claude-plugin'), { recursive: true });
-  writeFileSync(join(s.modsSrc, 'pane', '.claude-plugin', 'plugin.json'), '{"name":"pane"}');
-  let plugins = [];
-  const calls = [];
-  const cli = async (args) => {
-    calls.push(args.join(' '));
-    if (args[1] === 'list') return { ok: true, stdout: JSON.stringify(plugins), stderr: '' };
-    if (args[1] === 'marketplace') return { ok: true, stdout: JSON.stringify([{ name: 'skill-library-mods', source: 'directory', path: '/repo' }]), stderr: '' };
-    if (args[1] === 'install') plugins = [{ id: 'pane@skill-library-mods', version: '1.0.0', folderVersion: '1.0.0' }];
-    if (args[1] === 'uninstall') plugins = [];
-    if (args[1] === 'update') plugins = [{ id: 'pane@skill-library-mods', version: '1.1.0', folderVersion: '1.1.0' }];
-    return { ok: true, stdout: '', stderr: '' };
-  };
-  const opts = { cli, modsSrc: s.modsSrc, repoRoot: '/repo' };
-  assert.equal((await modStatus('pane', opts)).targets[0].state, 'absent');
-  const inst = await installMod('pane', 'all', opts);
-  assert.equal(inst.status.targets[0].state, 'installed');
-  assert.ok(calls.includes('plugin install pane@skill-library-mods --scope user'));
-
-  plugins = [{ id: 'pane@skill-library-mods', version: '1.0.0', folderVersion: '1.1.0' }];
-  assert.equal((await modStatus('pane', opts)).targets[0].state, 'outdated');
-  const up = await updateInstalls({ home: s.home, skillsSrc: s.skillsSrc, workflowsSrc: s.workflowsSrc, ...opts });
-  assert.deepEqual(up.changes, [{ kind: 'mod', name: 'pane', target: 'claude-code', action: 'updated' }]);
-
-  const un = await uninstallMod('pane', 'all', opts);
-  assert.equal(un.status.targets[0].state, 'absent');
-  await assert.rejects(installMod('pane', ['kiro'], opts), InstallError);
-});
-
-test('a missing claude CLI reads unknown, and install refuses with 503', async (t) => {
-  const s = sandbox(t);
-  mkdirSync(join(s.modsSrc, 'pane', '.claude-plugin'), { recursive: true });
-  writeFileSync(join(s.modsSrc, 'pane', '.claude-plugin', 'plugin.json'), '{"name":"pane"}');
-  const cli = async () => ({ ok: false, code: 'ENOENT', stdout: '', stderr: '', error: 'spawn claude ENOENT' });
-  const st = await modStatus('pane', { cli, modsSrc: s.modsSrc });
-  assert.equal(st.targets[0].state, 'unknown');
-  await assert.rejects(installMod('pane', 'all', { cli, modsSrc: s.modsSrc }), (e) => e.status === 503);
 });
 
 test('repoProjection reads the distribution block and defaults to on', (t) => {

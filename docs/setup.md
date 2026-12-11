@@ -7,7 +7,7 @@ Install paths, the two-folder layout, and running as a service. For settings, se
 
 - Node 22.13 or newer (`node:sqlite`), and git
 - An `ANTHROPIC_API_KEY` for authoring (see "Model access" in the [README](../README.md))
-- Claude Code CLI (`claude`) for capture and Tier-3 runs. Kiro CLI is optional.
+- Claude Code (or Kiro) only as a source of captured sessions; meta-skills never runs either.
 - Python 3 with `requests`, only for PR delivery and Jira/GitHub context (`integrations/`)
 - Docker or podman, for the container path
 

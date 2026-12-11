@@ -9,7 +9,6 @@ import { authorCandidate, resolveProvider, AUTHORING_PROVIDERS } from '../lib/au
 import { chatCompletion as apiChat } from '../lib/anthropic-api.mjs';
 import { AUTHOR_RESPONSE_SCHEMA } from '../lib/schemas/author.mjs';
 import { authoringRepoAccess } from '../lib/repo-access.mjs';
-import { HARNESSES, API_MODELS, harnessAvailable } from '../lib/harness.mjs';
 import { createCandidate } from '../lib/candidates.mjs';
 import { candidatePath, stagingSkillDir } from '../lib/paths.mjs';
 import { randomHex } from './corpus.mjs';
@@ -42,7 +41,7 @@ const apiConfig = {
 };
 
 test('resolveProvider("api") returns the Anthropic provider, and api is a listed provider', async () => {
-  assert.ok(AUTHORING_PROVIDERS.includes('api'));
+  assert.ok(AUTHORING_PROVIDERS.includes('anthropic'));
   assert.equal(await resolveProvider({ authoring: { provider: 'api' } }), apiChat);
 });
 
@@ -82,7 +81,7 @@ test('a truncated api response (max_tokens) fails the candidate with the truncat
   );
 });
 
-test('CLI providers get the same json_schema request as api', async (t) => {
+test('authorCandidate sends one json_schema request whatever authoring.provider holds', async (t) => {
   const skillName = `ms-test-cli-fmt-${randomHex(4)}`;
   const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
   t.after(() => {
@@ -95,7 +94,7 @@ test('CLI providers get the same json_schema request as api', async (t) => {
     config: { authoring: { provider: 'claude-code', maxAttempts: 1, maxCallsPerCandidate: 6 } },
     chatCompletion, runGates: async () => ({ overallPass: true, rows: [] }), pushCandidateBranch: noopPush, sessions: [],
   });
-  assert.equal(seen.type, 'json_schema', 'no provider-specific branch; the CLI providers ignore the schema themselves');
+  assert.equal(seen.type, 'json_schema', 'no provider-specific branch');
   assert.ok(seen.schema);
 });
 
@@ -106,11 +105,11 @@ test('repo access is unsupported under every provider, with a reason', () => {
   assert.equal(authoringRepoAccess({ authoring: {} }, 'claude-code').supported, false);
 });
 
-test('the api harness has a static model list and needs no binary', () => {
-  assert.equal(HARNESSES.api.label, 'Anthropic API');
-  assert.equal(HARNESSES.api.modelSource, 'static');
-  assert.deepEqual(API_MODELS.map((m) => m.id), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
-  assert.equal(harnessAvailable('api'), true);
+test('retired authoring.provider values (claude-code, kiro-cli) are ignored, not executed', async () => {
+  for (const legacy of ['claude-code', 'kiro-cli']) {
+    assert.equal(await resolveProvider({ authoring: { provider: legacy, byHarness: { [legacy]: { model: 'opus' } } } }), apiChat);
+  }
+  assert.deepEqual(AUTHORING_PROVIDERS, ['anthropic', 'gemini', 'openrouter']);
 });
 
 test('resolveProvider(config, job) follows models.<job>.provider to the adapter chat', async () => {

@@ -3,8 +3,6 @@ import { api } from '../api.js';
 import { useApi } from '../useApi.js';
 import { Card, SectionTitle, Pill, Loading, ErrorNote } from './ui.jsx';
 import { FolderPicker } from './RepoSettings.jsx';
-import { HarnessLogo } from './HarnessBadge.jsx';
-import { HarnessLogoBadge } from './HarnessChip.jsx';
 import { formatTimestamp } from '../time.js';
 
 /**
@@ -122,11 +120,7 @@ export function LibraryRootCard() {
 const GROUPS = [
   ['app', 'This app'],
   ['runtime', 'Runtime'],
-  ['harness', 'AI harnesses'],
 ];
-
-/** The harness marks this card can draw; anything else gets no mark. */
-const MARK = { 'claude-code': 'claude-code', 'kiro-cli': 'kiro-cli', cursor: 'cursor', copilot: 'copilot', codex: 'codex' };
 
 export function VersionsCard() {
   const { data, loading, error, reload } = useApi(() => api.versions(), []);
@@ -150,7 +144,6 @@ export function VersionsCard() {
                   {items.map((i) => (
                     <li key={i.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
                       <span className="flex min-w-0 items-center gap-2">
-                        {MARK[i.id] ? (i.id === 'kiro-cli' || i.id === 'claude-code' ? <HarnessLogo id={i.id} size={14} /> : <HarnessLogoBadge harness={i.id} size={14} />) : null}
                         <span className="text-ink">{i.label}</span>
                         {i.detail ? <span className="truncate text-[11px] text-muted" title={i.detail}>{i.detail}</span> : null}
                       </span>

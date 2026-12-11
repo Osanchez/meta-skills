@@ -188,10 +188,10 @@ test('the evaluation harness is chosen in Settings only — no per-run selector 
   for (const view of ['views/Skills.jsx', 'views/Evals.jsx']) {
     assert.ok(!/HARNESS_OPTIONS|setHarness/.test(src(view)), `${view} offers no harness choice`);
   }
-  // ONE Harness/Model/Effort selection drives authoring AND evaluation — no second dropdown.
+  // ONE per-job provider/model/effort table (including the agent job) — no second evaluation dropdown.
   const settingsView = src('views/Settings.jsx');
   assert.ok(!/Evaluation harness/.test(settingsView), 'no separate evaluation-harness selector');
-  assert.match(settingsView, /both authoring and\s*\n?\s*evaluation/, 'the card says it drives both');
+  assert.match(settingsView, /provider, model and effort for each job/, 'the per-job table covers every job, agent included');
   const tier3 = readFileSync(join(APP_ROOT, 'web/routes/tier3.mjs'), 'utf8');
   assert.match(tier3, /evaluationHarness\(\)/, 'the route resolves the shared harness');
   // The runs input carries a visible label — a bare number box next to a Run button read as nothing.

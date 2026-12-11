@@ -9,17 +9,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { rmSync, readFileSync, existsSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createCandidate, transition } from '../lib/candidates.mjs';
 import { writeStagedSkill } from '../lib/staging.mjs';
 import { candidatePath, stagingSkillDir } from '../lib/paths.mjs';
 import { snapshotStaged, restoreSnapshot } from '../lib/chat-undo.mjs';
 import { parseStreamingReply } from '../web/app/src/replyText.js';
-import { createApp } from '../web/server.mjs';
-import { patchConfigOverride, resetConfigCache } from '../lib/config.mjs';
-import { CONFIG_OVERRIDE_PATH } from '../lib/paths.mjs';
+import { createRouter } from '../web/router.mjs';
+import { SseHub } from '../web/sse.mjs';
+import { registerCandidateRoutes } from '../web/routes/candidates.mjs';
 import { randomHex } from './corpus.mjs';
 
 const SKILL = '---\nname: NAME\ndescription: d\n---\n## Procedure\n1. x\n';
@@ -74,7 +74,7 @@ test('parseStreamingReply decodes the reply and each file as they arrive', () =>
   assert.equal(parseStreamingReply('{"reply":"x","files":[{"path":"a.md","content":"raw\nline"').files[0].content, 'raw\nline', 'a raw newline is shown as a newline');
 });
 
-// ─── the route, end to end with a stub CLI ───────────────────────────────────
+// ─── the route, end to end with a stub provider ───────────────────────────────────
 
 async function eventsUntil(base, path, stopAt, timeoutMs = 15000) {
   const ctrl = new AbortController();
@@ -104,28 +104,19 @@ async function eventsUntil(base, path, stopAt, timeoutMs = 15000) {
 test('a turn writes its files to the draft, streams, re-gates, and can be undone', async (t) => {
   const c = staged(t);
   const reply = JSON.stringify({ reply: 'Wrote the test.', files: [{ path: 'tests/w.example.md', content: 'hello' }] });
-  const stream = [
-    { type: 'system', subtype: 'init', model: 'stub' },
-    { type: 'stream_event', event: { delta: { type: 'text_delta', text: reply.slice(0, 20) } } },
-    { type: 'stream_event', event: { delta: { type: 'text_delta', text: reply.slice(20) } } },
-    { type: 'result', subtype: 'success', result: reply, is_error: false, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } },
-  ].map((o) => JSON.stringify(o)).join('\n');
-  const binDir = mkdtempSync(join(tmpdir(), 'ms-ws-cli-'));
-  const bin = join(binDir, 'claude');
-  writeFileSync(bin, `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\n`);
-  chmodSync(bin, 0o755);
-  const prevBin = process.env.METASKILLS_CLAUDE_BIN;
-  process.env.METASKILLS_CLAUDE_BIN = bin;
-  // This test drives the Claude Code CLI path with a stub binary; the default provider is now `api`.
-  patchConfigOverride({ 'authoring.provider': 'claude-code' });
-  const { server } = createApp();
+  // A stub provider that streams the reply through onProgress, the way a real adapter does.
+  const chatCompletion = async (req, opts) => {
+    opts.onProgress?.({ kind: 'text', text: reply.slice(0, 20) });
+    opts.onProgress?.({ kind: 'text', text: reply.slice(20) });
+    return { choices: [{ message: { content: reply }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  };
+  const sseHub = new SseHub();
+  const router = createRouter();
+  registerCandidateRoutes(router, { sseHub, chatCompletion });
+  const server = createServer(async (req, res) => { if (!(await router.handle(req, res))) { res.writeHead(404); res.end(); } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  t.after(() => {
-    server.close(); rmSync(binDir, { recursive: true, force: true });
-    rmSync(CONFIG_OVERRIDE_PATH, { force: true }); resetConfigCache();
-    if (prevBin === undefined) delete process.env.METASKILLS_CLAUDE_BIN; else process.env.METASKILLS_CLAUDE_BIN = prevBin;
-  });
+  t.after(() => server.close());
 
   const post = await fetch(`${base}/api/candidates/${c.id}/chat`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ history: [], message: 'write the test' }),

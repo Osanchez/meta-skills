@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { MODS_DIR, listModNames, readMod, readMarketplace, installedPlugins, installState, installCommand, MARKETPLACE_NAME, MARKETPLACE_REPO } from '../../lib/mod-scan.mjs';
+import { MODS_DIR, listModNames, readMod, readMarketplace, installCommand, MARKETPLACE_NAME, MARKETPLACE_REPO } from '../../lib/mod-scan.mjs';
 import { resolveWithin } from '../../lib/safe-path.mjs';
 import { skillOwnership } from '../../lib/skill-ownership.mjs';
 import { SKILLS_DIR } from '../../lib/paths.mjs';
@@ -22,36 +22,34 @@ function ownerOf(mod) {
   return { owner: o.owner, ownerSource: o.ownerSource, lastModifiedAt: o.lastModifiedAt, uncommitted: o.uncommitted };
 }
 
-function summary(mod, installed, marketplace, skillsDir) {
+function summary(mod, marketplace, skillsDir) {
   const { readme, root, files, ...rest } = mod;
   return {
     ...rest,
     ...ownerOf(mod),
     fileCount: files.length,
     companionSkillExists: mod.companionSkill ? existsSync(join(skillsDir, mod.companionSkill, 'SKILL.md')) : null,
-    install: installState(mod.name, installed),
     inMarketplace: marketplace.plugins.includes(mod.name),
     installCommand: installCommand(mod.name),
   };
 }
 
-/** `modsDir`/`skillsDir`/`listInstalled` are test seams; production passes nothing. */
-export function registerModRoutes(router, { modsDir = MODS_DIR, skillsDir = SKILLS_DIR, listInstalled = () => installedPlugins(), repoRoot } = {}) {
+/** `modsDir`/`skillsDir` are test seams; production passes nothing. */
+export function registerModRoutes(router, { modsDir = MODS_DIR, skillsDir = SKILLS_DIR, repoRoot } = {}) {
   router.get('/api/mods', async (req, res) => {
-    const [installed, marketplace] = [await listInstalled(), readMarketplace(repoRoot)];
+    const marketplace = readMarketplace(repoRoot);
     const mods = (await Promise.all((await listModNames(modsDir)).map((n) => readMod(n, modsDir)))).filter(Boolean);
     sendJson(res, 200, {
-      mods: mods.map((m) => summary(m, installed, marketplace, skillsDir)),
+      mods: mods.map((m) => summary(m, marketplace, skillsDir)),
       marketplace: { ...marketplace, expectedName: MARKETPLACE_NAME, repo: MARKETPLACE_REPO },
-      cli: { available: installed.available, reason: installed.reason },
     });
   });
 
   router.get('/api/mods/:name', async (req, res, { params }) => {
     const mod = await readMod(params.name, modsDir);
     if (!mod) throw new HttpError(404, `no such mod: ${params.name}`);
-    const [installed, marketplace] = [await listInstalled(), readMarketplace(repoRoot)];
-    sendJson(res, 200, { ...summary(mod, installed, marketplace, skillsDir), readme: mod.readme, files: mod.files });
+    const marketplace = readMarketplace(repoRoot);
+    sendJson(res, 200, { ...summary(mod, marketplace, skillsDir), readme: mod.readme, files: mod.files });
   });
 
   router.get('/api/mods/:name/file', async (req, res, { params, query }) => {

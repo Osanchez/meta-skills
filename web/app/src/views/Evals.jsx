@@ -6,7 +6,7 @@ import { Card, SectionTitle, StatCard, Pill, Empty, Loading, ErrorNote, Modal } 
 import { DataTable } from '../components/DataTable.jsx';
 import { TERMS, explainLift, explainRegression, explainVerdict, describeOverlap } from '../evalTerms.js';
 import { HarnessBadge, HarnessList } from '../components/HarnessBadge.jsx';
-import { harnessMeta } from '../harness.js';
+import { harnessMeta, parseGroupKey, resultGroupKey } from '../harness.js';
 import { readTargets, writeTargets } from '../probeFrontmatter.js';
 import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems } from '../search.js';
@@ -209,22 +209,28 @@ function Detail({ evalId, onClose }) {
             the same skill differently and a verdict from one must not be read as the other's. */}
         {(() => {
           const own = s.harness ?? outcome?.harness ?? null;
-          const ids = outcome?.harnesses?.length ? [...outcome.harnesses] : (outcome ? [outcome.harness ?? 'unknown-harness'] : []);
-          if (own && !ids.includes(own)) ids.unshift(own);
-          ids.sort((a, b) => (a === own ? -1 : b === own ? 1 : 0));
+          // `harnesses` are comparability-group keys (provider|model|loopVersion, or a legacy id).
+          // A session stamped only with a provider id matches the first group of that provider.
+          const headKey = outcome ? resultGroupKey(outcome) : null;
+          const ids = outcome?.harnesses?.length ? [...outcome.harnesses] : (outcome ? [headKey] : []);
+          const isOwn = (h) => Boolean(own) && (h === own || parseGroupKey(h).provider === own);
+          if (own && !ids.some(isOwn)) ids.unshift(own);
+          ids.sort((a, b) => (isOwn(a) ? -1 : isOwn(b) ? 1 : 0));
           return ids.map((h) => {
-            const o = outcome?.byHarness?.[h] ?? (outcome?.harness === h ? outcome : null);
+            const o = outcome?.byHarness?.[h] ?? (headKey === h ? outcome : null);
             return (
-              <div key={h} className={`well mt-2 ${h === own ? 'border-accent/40' : ''}`}>
+              <div key={h} className={`well mt-2 ${isOwn(h) ? 'border-accent/40' : ''}`}>
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
                   <HarnessBadge id={h} />
                   <span className="text-muted">
-                    {h === own ? 'this session’s harness' : 'a different harness, so a separate experiment on the same skill'}
-                    {outcome?.harness === h ? ' · the newest result, which the skill’s score uses' : ''}
+                    {isOwn(h) ? 'this session’s provider' : 'a different provider, model or loop version, so a separate experiment on the same skill'}
+                    {headKey === h ? ' · the newest result, which the skill’s score uses' : ''}
+                    {harnessMeta(h).legacy ? ' · legacy run, never the headline' : ''}
+                    {headKey === h && outcome?.headlineIsLegacy ? ' · no current-provider result exists yet' : ''}
                   </span>
                 </div>
                 {o ? <OutcomeReading o={o} /> : (
-                  <p className="mt-1 text-xs text-muted">No finished measurement is stored for this harness. The session may have stopped before it wrote a result.</p>
+                  <p className="mt-1 text-xs text-muted">No finished measurement is stored for this provider and model. The session may have stopped before it wrote a result.</p>
                 )}
               </div>
             );

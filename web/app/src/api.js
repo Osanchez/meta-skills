@@ -93,6 +93,8 @@ export const api = {
   },
   candidate: (id) => req(`/api/candidates/${id}`),
   // fresh: ask each CLI again for its models and effort levels instead of using the cached lists.
+  // The provider registry: labels, key presence, model lists, per-job defaults. Never a key value.
+  providers: () => req('/api/providers'),
   settings: (fresh = false) => req(`/api/settings${fresh ? '?fresh=1' : ''}`),
   versions: (fresh = false) => req(`/api/versions${fresh ? '?fresh=1' : ''}`),
   libraryRoot: () => req('/api/library-root'),
@@ -195,8 +197,9 @@ export const api = {
     req(`/api/skills/${encodeURIComponent(name)}/checks/${encodeURIComponent(checkId)}/run`, { method: 'POST' }),
   runSkillCheckGroup: (name, group) =>
     req(`/api/skills/${encodeURIComponent(name)}/checks/group/${encodeURIComponent(group)}/run`, { method: 'POST' }),
-  runTier3: (name, kind, { runs = 1, harness, confirmed = false } = {}) =>
-    req(`/api/skills/${encodeURIComponent(name)}/tier3/${kind}/run`, { method: 'POST', body: JSON.stringify({ runs, harness, confirmed }) }),
+  // `confirmUnpriced` is the user's separate yes to a run whose model has no known price.
+  runTier3: (name, kind, { runs = 1, harness, confirmed = false, confirmUnpriced = false } = {}) =>
+    req(`/api/skills/${encodeURIComponent(name)}/tier3/${kind}/run`, { method: 'POST', body: JSON.stringify({ runs, harness, confirmed, ...(confirmUnpriced ? { confirmUnpriced: true } : {}) }) }),
   // The measurement queue. Nothing here ADDS an entry — a run is submitted through runTier3 above,
   // which enqueues it and starts the loop. `/api/eval-queue/add` still exists for API callers; the
   // UI having its own door onto it is what made queueing look like a separate kind of measurement.

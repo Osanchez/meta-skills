@@ -29,9 +29,9 @@ empty. Turn jobs on in **Schedules** once you have sessions.
 
 ## Models
 
-`authoring.provider` picks the harness: the Anthropic API, the local Claude Code CLI, or Kiro CLI.
-Model and effort are set per harness under `authoring.byHarness`, with optional per-job overrides
-in `models.<job>`. Jobs are author, autofix, chat, tests, atlas, summaries and judge.
+Each job has a provider, model and effort under `models.<job>` (providers: Anthropic, Gemini,
+OpenRouter). The older `authoring.provider` and `authoring.byHarness` keys are read as fallbacks;
+the retired values `claude-code` and `kiro-cli` are ignored. Jobs are author, autofix, chat, tests, atlas, summaries and judge.
 
 | Job | Default |
 |---|---|
@@ -44,15 +44,15 @@ in `models.<job>`. Jobs are author, autofix, chat, tests, atlas, summaries and j
 `authoring.rates` holds USD-per-1M-token rates, used to price calls that report no cost. A model
 with no row reports unknown cost, never 0.
 
-Repo-read authoring (the model reads files in your repos) is available through the Claude Code CLI
-provider only. Under the API provider it is not supported.
+Repo-read authoring (the model reads files in your repos) is not supported under any provider for
+now (a known limit).
 
 ## Budget
 
 `budgets.totalMonthlyUsd` is one combined monthly cap in dollars, `40` by default.
 It counts API spend and Tier-3 runs from `state/llm-usage.jsonl`, and covers only what this hub
-spent, not account-wide spend. Kiro bills credits, which are never converted to dollars
-(`budgets.kiro-cli.monthlyCredits`). `0` means no budget.
+spent, not account-wide spend. Old Kiro usage rows were billed in credits, which are never converted to
+dollars (`budgets.kiro-cli.monthlyCredits`, read for history). `0` means no budget.
 
 Tier-3 also has its own run cap: `evaluation.schedule.monthlyInvocations` (agent runs per month,
 0 = off).

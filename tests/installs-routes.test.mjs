@@ -28,8 +28,7 @@ function fixture(t) {
   writeFileSync(join(workflowsSrc, 'flow.workflow.json'), '{"name":"flow","steps":[]}');
   const repo = { key: 'one', root: join(root, 'one') };
   mkdirSync(repo.root);
-  const cli = async () => ({ ok: false, code: 'ENOENT', stdout: '', stderr: '', error: 'no claude here' });
-  return { home, skillsSrc, workflowsSrc, modsSrc, repo, ctx: { home, skillsSrc, workflowsSrc, modsSrc, cli, repos: async () => [repo] } };
+  return { home, skillsSrc, workflowsSrc, modsSrc, repo, ctx: { home, skillsSrc, workflowsSrc, modsSrc, repos: async () => [repo] } };
 }
 
 async function serve(t, ctx) {

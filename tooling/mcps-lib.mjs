@@ -5,7 +5,7 @@
 // server itself runs on its own (a systemd unit, `npm start`); installing it means adding an entry
 // to a harness's user-level MCP config so the harness connects to it:
 //
-//   Claude Code  `claude mcp add --scope user` (falls back to ~/.claude.json when the CLI is absent)
+//   Claude Code  ~/.claude.json                   mcpServers.<name>
 //   Kiro         ~/.kiro/settings/mcp.json        mcpServers.<name>
 //   Cursor       ~/.cursor/mcp.json               mcpServers.<name>
 //   Copilot CLI  ~/.copilot/mcp-config.json       mcpServers.<name>
@@ -20,7 +20,6 @@ import { readdir, readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { execFile } from 'child_process';
 
 import { REPO_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
@@ -169,33 +168,6 @@ async function writeEntry(harness, name, entry, home) {
   await writeJson(path, { ...cfg, mcpServers: servers });
 }
 
-/** The claude CLI as a promise; a test seam with execFile's signature. */
-export function claudeRunner({ binary = 'claude', runner = execFile } = {}) {
-  return (args) => new Promise((done) => {
-    runner(binary, args, { timeout: 60_000 }, (err, stdout = '', stderr = '') => done({ ok: !err, missing: err?.code === 'ENOENT', stdout: String(stdout), stderr: String(stderr) }));
-  });
-}
-
-/**
- * Claude Code keeps user-scope servers in ~/.claude.json, which the running app also rewrites, so
- * its own CLI makes the change when it can. Without the CLI the file is edited directly, as ai:setup
- * already does.
- */
-async function claudeWrite(name, entry, { home, claude }) {
-  if (claude) {
-    const removed = await claude(['mcp', 'remove', '--scope', 'user', name]);
-    if (!removed.missing) {
-      if (!entry) return;
-      const args = ['mcp', 'add', '--scope', 'user', '--transport', 'http', name, entry.url];
-      for (const [k, v] of Object.entries(entry.headers || {})) args.push('--header', `${k}: ${v}`);
-      const r = await claude(args);
-      if (r.ok) return;
-      throw new McpError(`claude mcp add failed: ${r.stderr.trim() || 'unknown error'}`, 502);
-    }
-  }
-  await writeEntry('claude-code', name, entry, home);
-}
-
 // ─── Ownership state ────────────────────────────────────────────────────────────────────────────
 
 function readState(root) {
@@ -243,7 +215,7 @@ function pick(targets, status, fallback) {
   return status.targets.filter((t) => ids.includes(t.id));
 }
 
-export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT, claude = null } = {}) {
+export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT } = {}) {
   const mcp = await readMcp(name, src);
   const before = await mcpStatus(name, { home, src, root });
   const state = readState(root);
@@ -252,8 +224,7 @@ export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, 
     if (t.state === 'installed') { mark(state, t.id, name, 'written'); results.push({ id: t.id, ok: true, action: 'unchanged' }); continue; }
     try {
       const entry = entryFor(t.id, mcp);
-      if (t.id === 'claude-code') await claudeWrite(name, entry, { home, claude });
-      else await writeEntry(t.id, name, entry, home);
+      await writeEntry(t.id, name, entry, home);
       mark(state, t.id, name, 'written');
       results.push({ id: t.id, ok: true, action: t.state === 'different' ? 'updated' : 'installed' });
     } catch (err) {
@@ -264,15 +235,14 @@ export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, 
   return { results, status: await mcpStatus(name, { home, src, root }) };
 }
 
-export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT, claude = null } = {}) {
+export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT } = {}) {
   const before = await mcpStatus(name, { home, src, root });
   const state = readState(root);
   const results = [];
   for (const t of pick(targets, before, (x) => x.state !== 'absent')) {
     if (t.state === 'absent') { mark(state, t.id, name, 'removed'); results.push({ id: t.id, ok: true, action: 'unchanged' }); continue; }
     try {
-      if (t.id === 'claude-code') await claudeWrite(name, null, { home, claude });
-      else await writeEntry(t.id, name, null, home);
+      await writeEntry(t.id, name, null, home);
       mark(state, t.id, name, 'removed');
       results.push({ id: t.id, ok: true, action: 'removed' });
     } catch (err) {
@@ -287,14 +257,14 @@ export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC
  * Point registrations this module wrote at the manifest's current url. An entry somebody else wrote,
  * or one that already points at the right server, is left exactly as it is.
  */
-export async function updateMcps({ home, src = MCPS_SRC, root = REPO_ROOT, claude = null, dryRun = false } = {}) {
+export async function updateMcps({ home, src = MCPS_SRC, root = REPO_ROOT, dryRun = false } = {}) {
   const changes = [];
   const errors = [];
   for (const name of await canonicalMcps(src)) {
     const s = await mcpStatus(name, { home, src, root });
     for (const t of s.targets.filter((x) => x.ours && x.state === 'different')) {
       if (dryRun) { changes.push({ kind: 'mcp', name, target: t.id, action: 'updated' }); continue; }
-      const r = await installMcp(name, [t.id], { home, src, root, claude });
+      const r = await installMcp(name, [t.id], { home, src, root });
       const res = r.results[0];
       if (res.ok) changes.push({ kind: 'mcp', name, target: t.id, action: 'updated' });
       else errors.push({ kind: 'mcp', name, target: t.id, error: res.reason });

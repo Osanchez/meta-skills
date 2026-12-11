@@ -3,6 +3,8 @@ import { api } from '../api.js';
 import { useApi } from '../useApi.js';
 import { Card, SectionTitle, Pill, Empty, Loading, ErrorNote } from '../components/ui.jsx';
 import { HarnessBadge, HarnessLogo } from '../components/HarnessBadge.jsx';
+import { useProviders, loadProviders } from '../hooks/useProviders.js';
+import { EFFORTS, effectiveJob, modelOptions, modelProblem, missingKeysText, SANDBOX_MEANING } from '../providerJobs.js';
 import { DataTable } from '../components/DataTable.jsx';
 import { RepositoriesCard } from '../components/RepoSettings.jsx';
 import { RootFolderCard, VersionsCard, LibraryRootCard } from '../components/MachineSettings.jsx';
@@ -28,121 +30,142 @@ const Status = ({ s }) => s.status === 'saving' ? <span className="text-xs text-
   : s.status === 'saved' ? <span className="text-xs text-ok">✓ saved</span>
   : s.status === 'error' ? <span className="text-xs text-bad">{s.msg}</span> : null;
 
-const PROVIDER_HELP = {
-  api: 'Anthropic API, read from ANTHROPIC_API_KEY. Drafting, Auto-fix, chat and summaries use it, each job on the model set in the config. Cost is computed from the configured rates. It cannot read your repos while drafting; choose Claude Code for that. Agent evaluation runs still use a CLI.',
-  'claude-code': 'Local Claude Code CLI. No token needed, no output cap, and it reports REAL measured dollar cost per call rather than an estimate. Used for both authoring and evaluation.',
-  'kiro-cli': 'Local Kiro CLI — a different model family from Claude. Used for both authoring and evaluation. Bills in credits with no published dollar conversion, so its spend is reported in credits and never converted (and never shown as free).',
+const JOB_HELP = {
+  author: 'Drafts new skills.',
+  autofix: 'Repairs a draft that failed its checks.',
+  chat: 'The chat box on a draft.',
+  tests: 'Writes tests for a skill.',
+  probes: 'Writes regression probes.',
+  atlas: 'Builds the atlas summaries.',
+  summaries: 'Summarizes sessions and skills.',
+  judge: 'Grades agent runs. A different model family from the agent keeps the grade honest.',
+  agent: 'Runs the live Tier-3 agent trials. Needs a model that can use tools.',
 };
 
 /**
- * The model list for one harness, grouped by family, with full model names. A value that is not in
- * the list (an alias saved earlier, or an id typed by hand) still shows, labelled for what it is,
- * and "Other model…" takes any id the harness accepts.
+ * One row of the per-job table: provider, model and effort for one job. A provider with no key can
+ * still be chosen (it shows "no key"; the job then fails with a message naming the key to add).
+ * OpenRouter has no default models, so choosing it asks for a model id before anything is saved.
  */
-function ModelPicker({ h, options, onChange }) {
-  const value = h.selected.model;
-  const known = options.some((m) => m.id === value);
+function JobRow({ job, specs, registry, reload }) {
+  const cur = effectiveJob(job, specs, registry);
+  const [st, save] = useSaver(reload);
+  const [pending, setPending] = useState(null); // { provider } staged until a model id is typed
   const [typing, setTyping] = useState(false);
-  const [draft, setDraft] = useState(value);
-  const groups = [];
-  for (const m of options) {
-    const g = m.group || 'Models';
-    let bucket = groups.find((x) => x.name === g);
-    if (!bucket) groups.push(bucket = { name: g, models: [] });
-    bucket.models.push(m);
-  }
-  const isAlias = value && !known && /^[a-z]+$/.test(value);
+  const [draft, setDraft] = useState(null); // null = show the saved model
+  const [problem, setProblem] = useState('');
+  const providerId = pending?.provider ?? cur.provider;
+  const prov = registry.providers.find((p) => p.id === providerId);
+  const options = modelOptions(prov, job);
+  const model = pending ? '' : cur.model;
+  const known = options.some((m) => m.id === model);
+  const text = draft ?? model ?? '';
+  const needsText = pending || typing || options.length === 0 || (model && !known);
+  const set = (patch) => save(() => api.updateSettings(patch));
+  const key = (f) => `models.${job}.${f}`;
+
+  const chooseProvider = (id) => {
+    if (id === cur.provider && !pending) return;
+    const target = registry.providers.find((p) => p.id === id);
+    const fallback = modelOptions(target, job).find((m) => m.id === target?.jobDefaults?.[job]) ?? modelOptions(target, job)[0];
+    setProblem(''); setTyping(false); setDraft(null);
+    if (fallback) { setPending(null); set({ [key('provider')]: id, [key('model')]: fallback.id }); }
+    else { setPending({ provider: id }); setDraft(''); }
+  };
+  const saveText = () => {
+    const bad = modelProblem(prov, job, text);
+    if (bad) { setProblem(bad); return; }
+    setProblem('');
+    set({ [key('provider')]: providerId, [key('model')]: text.trim() });
+    setPending(null); setTyping(false); setDraft(null);
+  };
+
   return (
-    <label className="block">
-      <span className="text-xs text-muted">Model</span>
-      {typing || options.length === 0 ? (
-        <div className="mt-1 flex items-center gap-2">
-          <input className="field flex-1" value={draft} placeholder="Full model id, or blank for the harness default"
-            onChange={(e) => setDraft(e.target.value)} />
-          <button className="btn btn-primary !px-3" onClick={() => { onChange(draft.trim()); setTyping(false); }}>Save</button>
-          {options.length ? <button className="btn !px-3" onClick={() => setTyping(false)}>List</button> : null}
-        </div>
-      ) : (
-        <select className="field mt-1" value={known || !value ? value : '__current'}
-          onChange={(e) => { if (e.target.value === '__other') { setDraft(value); setTyping(true); } else if (e.target.value !== '__current') onChange(e.target.value); }}>
-          <option value="">Harness default</option>
-          {value && !known ? (
-            <option value="__current">{value}{isAlias ? ' (alias: always the newest version)' : ' (typed by hand)'}</option>
-          ) : null}
-          {groups.map((g) => (
-            <optgroup key={g.name} label={g.name}>
-              {g.models.map((m) => <option key={m.id} value={m.id}>{m.label}{m.hint && m.hint !== m.label ? ` · ${m.hint}` : ''}</option>)}
-            </optgroup>
-          ))}
-          <option value="__other">Other model…</option>
+    <tr className="border-t border-hair align-top">
+      <td className="py-2 pr-3">
+        <div className="text-sm text-ink">{job}</div>
+        <div className="max-w-[16rem] text-[11px] text-muted">{JOB_HELP[job]}</div>
+      </td>
+      <td className="py-2 pr-3">
+        <select className="field !py-1.5" aria-label={`${job} provider`} value={providerId} onChange={(e) => chooseProvider(e.target.value)}>
+          {registry.providers.map((p) => <option key={p.id} value={p.id}>{p.label}{p.keySet ? '' : ' (no key)'}</option>)}
         </select>
-      )}
-      {isAlias ? <span className="mt-1 block text-[11px] text-warn">An alias changes when a new version ships. Pick a version to keep runs comparable.</span> : null}
-      {h.modelOrigin && options.length ? <span className="mt-1 block text-[11px] text-muted">{options.length} models, from {h.modelOrigin}.</span> : null}
-      {h.modelError && (
-        <span className="mt-1 block text-[11px] text-warn">Couldn't load this harness's model list: {h.modelError}</span>
-      )}
-    </label>
+        {prov && !prov.keySet ? <div className="mt-1"><Pill tone="warn" title={`${prov.keyEnv} is not set. Add it under Credentials.`}>no key</Pill></div> : null}
+      </td>
+      <td className="py-2 pr-3">
+        {needsText ? (
+          <div>
+            <div className="flex items-center gap-1.5">
+              <input className="field !py-1.5 font-mono text-xs" aria-label={`${job} model id`} value={text}
+                placeholder={providerId === 'openrouter' ? 'e.g. openai/gpt-x (required)' : 'model id'}
+                onChange={(e) => { setDraft(e.target.value); setProblem(''); }} />
+              <button className="btn btn-primary !px-2.5 !py-1" onClick={saveText} disabled={!text.trim()}>Save</button>
+              {options.length && !pending ? <button className="btn !px-2.5 !py-1" onClick={() => { setTyping(false); setDraft(null); setProblem(''); }}>List</button> : null}
+            </div>
+            {pending ? <div className="mt-1 text-[11px] text-warn">{prov?.label} has no default model. Enter one to switch this job to it.</div> : null}
+            {problem ? <div className="mt-1 text-[11px] text-bad">{problem}</div> : null}
+            {!pending && model && !known && options.length ? <div className="mt-1 text-[11px] text-muted">Current: {model} (not in the list)</div> : null}
+          </div>
+        ) : (
+          <select className="field !py-1.5" aria-label={`${job} model`} value={model || ''}
+            onChange={(e) => { if (e.target.value === '__other') { setDraft(model || ''); setTyping(true); } else set({ [key('model')]: e.target.value }); }}>
+            {!model ? <option value="">Choose a model</option> : null}
+            {options.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            <option value="__other">Other…</option>
+          </select>
+        )}
+        {job === 'agent' && prov?.models?.some((m) => m.tools === false) ? (
+          <div className="mt-1 text-[11px] text-muted">Models flagged as unable to use tools are not listed.</div>
+        ) : null}
+      </td>
+      <td className="py-2 pr-3">
+        <select className="field !py-1.5" aria-label={`${job} effort`} value={cur.effort} onChange={(e) => set({ [key('effort')]: e.target.value })}>
+          {EFFORTS.map((e) => <option key={e} value={e}>{e}</option>)}
+        </select>
+      </td>
+      <td className="py-2 text-right"><Status s={st} /></td>
+    </tr>
   );
 }
 
-function HarnessCard({ settings, reload }) {
-  const harnesses = settings.harnesses || [];
-  const current = settings.provider?.current ?? 'api';
-  const [state, save] = useSaver(reload);
-  const h = harnesses.find((x) => x.id === current);
-  if (!h) return null;
-
-  // Each CLI harness carries its own model list, reported per harness because the names differ.
-  const modelOptions = h.models;
-
-  const set = (key, value) => save(() => api.updateSettings({ [key]: value }));
-
+/** Per-job provider, model and effort. Each write is one PATCH /api/settings of models.<job>.* keys. */
+function JobModelsCard({ settings, reload }) {
+  const { data: registry } = useProviders();
+  const specs = settings?.settings;
+  if (!registry || !specs) return <Card><SectionTitle>Models</SectionTitle><Loading label="Loading providers…" /></Card>;
+  const banner = missingKeysText(specs, registry);
   return (
     <Card>
-      <div className="flex items-center justify-between">
-        <SectionTitle>Harness</SectionTitle>
-        <div className="flex items-center gap-2">
-          <Status s={state} />
-          <button className="btn !px-3 !py-1" title="Ask each CLI again for its models and effort levels"
-            onClick={() => save(async () => { await api.settings(true); })}>Refresh models</button>
-        </div>
-      </div>
+      <SectionTitle>Models</SectionTitle>
       <p className="mt-2 text-sm text-muted">
-        Pick the engine, model and effort used for <strong className="text-ink">both authoring and
-        evaluation</strong>. Each harness remembers its own model and effort, because their names differ.
+        Pick the provider, model and effort for each job. The agent job runs the live evaluation trials; results are
+        kept separate for each provider, model and loop version and are never pooled.
       </p>
-
-      <div className="mt-3 space-y-3">
-        <label className="block">
-          <span className="flex items-center gap-2 text-xs text-muted">Harness <HarnessBadge id={current} /></span>
-          <select className="field mt-1" value={current}
-            onChange={(e) => set('authoring.provider', e.target.value)}>
-            {harnesses.map((x) => (
-              <option key={x.id} value={x.id} disabled={!x.available}>
-                {x.label}{x.available ? '' : ' (not installed)'}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="text-[11px] leading-relaxed text-muted">{h.help}</p>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <ModelPicker h={h} options={modelOptions} onChange={(v) => set(`authoring.byHarness.${h.id}.model`, v)} />
-
-          <label className="block">
-            <span className="text-xs text-muted">Effort</span>
-            <select className="field mt-1" value={h.selected.effort}
-              onChange={(e) => set(`authoring.byHarness.${h.id}.effort`, e.target.value)}>
-              <option value="">Harness default</option>
-              {h.efforts.map((e) => <option key={e} value={e}>{e}</option>)}
-            </select>
-          </label>
-        </div>
-
-        <BudgetsBlock settings={settings} current={current} reload={reload} />
+      {banner ? (
+        <div className="mt-3 rounded-lg border border-hair-strong bg-warn-soft p-2 text-xs text-warn" data-testid="missing-keys">{banner}</div>
+      ) : null}
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead><tr className="text-[11px] uppercase tracking-wide text-muted">
+            <th className="pb-1 pr-3 font-normal">Job</th><th className="pb-1 pr-3 font-normal">Provider</th>
+            <th className="pb-1 pr-3 font-normal">Model</th><th className="pb-1 pr-3 font-normal">Effort</th><th />
+          </tr></thead>
+          <tbody>{registry.jobs.map((job) => <JobRow key={job} job={job} specs={specs} registry={registry} reload={reload} />)}</tbody>
+        </table>
       </div>
+      <SandboxLine value={specs['evaluation.sandbox']?.value} />
     </Card>
+  );
+}
+
+/** Read-only for now: which sandbox the Tier-3 agent runs in, and what that does and does not protect. */
+function SandboxLine({ value }) {
+  const mode = value || 'basic';
+  return (
+    <p className="mt-3 border-t border-hair pt-3 text-[11px] text-muted" data-testid="sandbox-line">
+      <span className="text-ink">Sandbox: {mode}.</span>{' '}
+      {SANDBOX_MEANING[mode] ?? 'unrecognized mode.'} Each run records the mode it used. This is shown, not switchable, here.
+    </p>
   );
 }
 
@@ -151,14 +174,16 @@ const BUDGET_UNIT = {
   credits: { prefix: '', suffix: 'credits', step: '1', fmt: (n) => `${Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 })} credits` },
 };
 const BUDGET_BASIS = {
-  measured: 'measured from what Claude Code reports',
-  credits: 'Kiro credits, its unit for requests',
+  computed: 'computed from the configured rates',
+  reported: 'reported by the provider for each call',
+  measured: 'measured from what the legacy Claude Code CLI reported',
+  credits: 'legacy Kiro credits, its unit for requests',
   estimated: 'estimated from configured rates',
 };
 
 /** This month's spend against a budget, as one bar. Amber from 80%, red over. */
 export function BudgetBar({ b }) {
-  const u = BUDGET_UNIT[b.unit];
+  const u = BUDGET_UNIT[b.unit] ?? BUDGET_UNIT.usd;
   const pct = b.percent ?? 0;
   const tone = b.over ? 'bg-bad' : pct >= 80 ? 'bg-warn' : 'bg-ok';
   return (
@@ -177,49 +202,75 @@ export function BudgetBar({ b }) {
 }
 
 function BudgetRow({ b, reload }) {
-  const u = BUDGET_UNIT[b.unit];
+  const u = BUDGET_UNIT[b.unit] ?? BUDGET_UNIT.usd;
   const [val, setVal] = useState(String(b.limit || 0));
   const [st, save] = useSaver(reload);
   const num = Number(val);
   const valid = val.trim() !== '' && Number.isFinite(num) && num >= 0;
   const changed = valid && num !== b.limit;
   return (
-    <div className="mt-1.5 space-y-2">
+    <div className="rounded-xl2 border border-hair bg-panel p-3">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <HarnessBadge id={b.harness} />
+        <span className="text-[10px] text-muted">{BUDGET_BASIS[b.basis]}{b.unknownCalls ? ` · ${b.unknownCalls} call(s) with no cost reported` : ''}</span>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
-        {/* The unit sits inside the field, so the row reads as one value. */}
-        <span className="relative block w-44">
+        <span className="relative block w-40">
           {u.prefix ? <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted">{u.prefix}</span> : null}
-          <input className={`field !py-1.5 ${u.prefix ? '!pl-7' : ''} ${u.suffix ? '!pr-16' : ''}`} type="text" inputMode="decimal"
-            aria-label={`Monthly budget in ${u.suffix || 'dollars'}`} value={val} onChange={(e) => setVal(e.target.value)} />
-          {u.suffix ? <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted">{u.suffix}</span> : null}
+          <input className={`field !py-1.5 ${u.prefix ? '!pl-7' : ''}`} type="text" inputMode="decimal"
+            aria-label={`${b.label} monthly budget in dollars`} value={val} onChange={(e) => setVal(e.target.value)} />
         </span>
         <button className="btn btn-primary !px-3 !py-1.5" disabled={!changed} onClick={() => save(() => api.updateSettings({ [b.key]: num }))}>Save</button>
         <Status s={st} />
         {!valid ? <span className="text-[11px] text-bad">Enter a number, 0 or more.</span> : null}
       </div>
-      <BudgetBar b={b} />
-      <div className="text-[10px] text-muted">{BUDGET_BASIS[b.basis]}{b.unknownCalls ? ` · ${b.unknownCalls} call(s) with no cost reported` : ''}</div>
+      <div className="mt-2"><BudgetBar b={b} /></div>
     </div>
   );
 }
 
-/** The selected harness's monthly budget, in the unit that harness bills in. */
-function BudgetsBlock({ settings, current, reload }) {
-  const b = (settings.budgets || []).find((x) => x.harness === current);
-  if (!b) return null;
+/**
+ * Monthly budgets from the usage payload: one settable row per registry provider (dollars), the
+ * combined cap, and any legacy row that has spend or a limit (read-only, never settable here).
+ */
+function BudgetsCard({ usage, settings, reload }) {
+  const rows = usage?.budgets ?? [];
+  const current = rows.filter((b) => !b.legacy);
+  const legacy = rows.filter((b) => b.legacy && (b.limit > 0 || b.spent > 0));
+  const cap = Number(usage?.budgetTotalMonthlyUsd ?? settings?.budgetTotalMonthlyUsd) || 0;
+  const spentUsd = rows.filter((b) => b.unit === 'usd').reduce((s, b) => s + (Number(b.spent) || 0), 0);
+  if (!rows.length) return null;
   return (
-    <div className="border-t border-hair pt-3">
+    <Card>
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-muted">Monthly budget</span>
+        <SectionTitle>Monthly budgets</SectionTitle>
         <span className="text-[11px] text-muted">resets each calendar month · 0 means no budget</span>
       </div>
-      <BudgetRow key={b.harness} b={b} reload={reload} />
-      {settings.budgetTotalMonthlyUsd > 0 ? (
-        <div className="mt-2 text-[11px] text-muted">
-          Combined cap across the API and Claude Code: ${settings.budgetTotalMonthlyUsd} per month (budgets.totalMonthlyUsd, set in the config file).
+      <div className="mt-3 space-y-3">
+        {current.map((b) => <BudgetRow key={b.harness} b={b} reload={reload} />)}
+      </div>
+      <div className="mt-3 rounded-xl2 border border-hair p-3" data-testid="combined-cap">
+        <div className="eyebrow">Combined cap</div>
+        <div className="mt-1.5">
+          <BudgetBar b={{ unit: 'usd', limit: cap, spent: spentUsd, percent: cap > 0 ? Math.round((spentUsd / cap) * 100) : null, over: cap > 0 ? spentUsd > cap : null }} />
+        </div>
+        <p className="mt-1.5 text-[11px] text-muted">
+          {cap > 0 ? `budgets.totalMonthlyUsd = $${cap}, set in the config file.` : 'No combined cap is set (budgets.totalMonthlyUsd, set in the config file).'}{' '}
+          It counts every provider's dollars, any legacy Claude Code spend, and Tier-3 trials. A call with no known price adds nothing, but is never treated as free.
+        </p>
+      </div>
+      {legacy.length ? (
+        <div className="mt-3 space-y-2">
+          <div className="eyebrow">Legacy runs (read-only)</div>
+          {legacy.map((b) => (
+            <div key={b.harness} className="rounded-xl2 border border-hair bg-panel p-3">
+              <div className="mb-1.5"><HarnessBadge id={b.harness} /></div>
+              <BudgetBar b={b} />
+            </div>
+          ))}
         </div>
       ) : null}
-    </div>
+    </Card>
   );
 }
 
@@ -283,6 +334,7 @@ function SecretRow({ name, s, reload }) {
         </div>
       </div>
       {s.help ? <p className="mt-1 text-[11px] text-muted">{s.help}</p> : null}
+      {s.warning ? <p className="mt-1 text-[11px] text-warn" data-testid="secret-warning">{s.warning}</p> : null}
       <div className="mt-2 flex items-center gap-2">
         <input className="field font-mono text-xs" type="password" autoComplete="off" aria-label={s.label} placeholder={s.configured ? 'Paste a new value to replace it' : 'Paste the value'} value={val} onChange={(e) => setVal(e.target.value)} />
         <button className="btn" disabled={!val.trim()} onClick={() => save(async () => { try { await api.updateSecrets({ [name]: val.trim() }); } finally { setVal(''); } })}>{s.configured ? 'Replace' : 'Save'}</button>
@@ -300,16 +352,15 @@ const USAGE_PERIODS = [
   ['all', 'All time'],
 ];
 
-const USAGE_PROVIDERS = [
-  ['all', 'All harnesses'],
-  ['claude-code', 'Claude Code'],
-  ['kiro-cli', 'Kiro'],
-];
+/** The provider filter, from the usage payload's own `providerOptions` (registry ids, then legacy). */
+const usageProviderChoices = (usage) => [['all', 'All providers'], ...(usage?.providerOptions ?? []).map((o) => [o.id, o.label])];
 
-/** How a dollar figure was arrived at, never blended: claude-code MEASURES cost (a row without a
- *  reported cost is ESTIMATED from rates), Kiro bills credits with no published $ conversion. */
+/** How a dollar figure was arrived at, never blended: computed from rates, reported by the provider,
+ *  measured (legacy Claude Code), or credits (legacy Kiro, no published $ conversion). */
 const BASIS_LABEL = {
-  measured: ['measured', 'ok', 'The CLI reported this cost, so it is the real charge.'],
+  computed: ['computed', 'muted', 'Tokens times the configured rate for this model.'],
+  reported: ['reported', 'ok', 'The provider reported what this call cost.'],
+  measured: ['measured', 'ok', 'The legacy Claude Code CLI reported this cost, so it is the real charge.'],
   estimated: ['estimated', 'muted', 'Tokens times the configured rate, because this call reported no cost.'],
   credits: ['credits', 'warn', 'Kiro bills in credits and publishes no dollar rate, so this stays in credits.'],
 };
@@ -363,7 +414,7 @@ function DailyBars({ days }) {
 }
 
 function usageModelColumns(maxModelCalls) {
-  const basis = (mm) => BASIS_LABEL[mm.basis] || ['no rate', 'warn', 'No rate is configured and the harness reported no cost. The spend is unknown, not zero.'];
+  const basis = (mm) => BASIS_LABEL[mm.basis] || ['no rate', 'warn', 'No rate is configured and the provider reported no cost. The spend is unknown, not zero.'];
   return [
     {
       id: 'model', label: 'Model', hideable: false, width: 240, filter: 'values', value: (mm) => mm.model,
@@ -379,7 +430,7 @@ function usageModelColumns(maxModelCalls) {
         </div>
       ),
     },
-    { id: 'harness', label: 'Harness', width: 120, defaultHidden: true, filter: 'values', value: (mm) => mm.provider },
+    { id: 'harness', label: 'Provider', width: 120, defaultHidden: true, filter: 'values', value: (mm) => mm.provider },
     { id: 'calls', label: 'Calls', width: 80, filter: 'range', value: (mm) => mm.calls ?? 0, className: 'tabular-nums text-muted' },
     { id: 'tokens', label: 'Tokens', width: 90, filter: 'range', value: (mm) => mm.total || null,
       render: (mm) => <span title={mm.inputCost != null ? `${usd(mm.inputCost)} in / ${usd(mm.outputCost)} out` : ''}>{mm.total ? compact(mm.total) : '—'}</span>, className: 'tabular-nums text-muted' },
@@ -392,7 +443,7 @@ function usageModelColumns(maxModelCalls) {
         </span>
       ),
     },
-    { id: 'basis', label: 'Basis', width: 110, filter: 'values', defaultFilter: true, title: 'Where the cost comes from: reported by the harness, Kiro credits, or estimated from configured rates.',
+    { id: 'basis', label: 'Basis', width: 110, filter: 'values', defaultFilter: true, title: 'Where the cost comes from: reported by the provider, legacy Kiro credits, or estimated from configured rates.',
       value: (mm) => basis(mm)[0], render: (mm) => { const [l, t, h] = basis(mm); return <Pill tone={t} title={h}>{l}</Pill>; } },
   ];
 }
@@ -409,11 +460,11 @@ function UsageCard({ usage, period, onPeriod, provider, onProvider }) {
     <Card>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <SectionTitle>Harness usage</SectionTitle>
-          <p className="mt-1 text-sm text-muted">Every model call this hub made, on every harness. Spend outside the hub isn't counted.</p>
+          <SectionTitle>Provider usage</SectionTitle>
+          <p className="mt-1 text-sm text-muted">Every model call this hub made, on every provider. Spend outside the hub isn't counted.</p>
         </div>
         <div className="flex flex-col items-end gap-2">
-          <Segmented options={USAGE_PROVIDERS} value={provider} onChange={onProvider}
+          <Segmented options={usageProviderChoices(usage)} value={provider} onChange={onProvider}
             render={(id, label) => (<>{id !== 'all' ? <HarnessLogo id={id} size={13} /> : null}{label}</>)} />
           <Segmented options={USAGE_PERIODS} value={period} onChange={onPeriod} />
         </div>
@@ -426,38 +477,22 @@ function UsageCard({ usage, period, onPeriod, provider, onProvider }) {
         <Tile label="Tokens" value={compact(usage.totalTokens || (usage.inputTokens + usage.outputTokens))}
           sub={`${compact(usage.inputTokens)} in · ${compact(usage.outputTokens)} out`} />
         {/* Separate tiles, never one sum: a prediction must not carry a receipt's authority. */}
-        <Tile label="Measured cost" value={usage.measuredCostUsd != null ? money(usage.measuredCostUsd) : '—'}
+        <Tile label="Reported / measured cost" value={usage.measuredCostUsd != null ? money(usage.measuredCostUsd) : '—'}
           sub={usage.estimatedOnlyCostUsd != null ? `+ ~${money(usage.estimatedOnlyCostUsd)} estimated (${usage.estimatedCalls} calls)` : usage.measuredCalls ? `${usage.measuredCalls} calls` : 'none this period'} />
-        <Tile label="Kiro credits" value={usage.creditsUsed != null ? usage.creditsUsed.toLocaleString() : '—'}
+        <Tile label="Legacy Kiro credits" value={usage.creditsUsed != null ? usage.creditsUsed.toLocaleString() : '—'}
           sub={usage.creditCalls ? `${usage.creditCalls} calls · no dollar rate` : 'none this period'} />
       </div>
 
-      {/* Budgets are monthly and per harness, so they ignore the period buttons above; the harness
-          filter only narrows which bars show. */}
-      {(usage.budgets || []).some((b) => b.limit > 0) ? (
-        <div className="mt-4">
-          <div className="flex items-baseline justify-between">
-            <span className="eyebrow">Monthly budgets</span>
-            <span className="text-[11px] text-muted">this calendar month, whatever period is picked above</span>
-          </div>
-          <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-3">
-            {usage.budgets.filter((b) => b.limit > 0 && (provider === 'all' || provider === b.harness)).map((b) => (
-              <div key={b.harness} className="rounded-xl2 border border-hair bg-panel p-3">
-                <div className="mb-1.5"><HarnessBadge id={b.harness} /></div>
-                <BudgetBar b={b} />
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {/* Budgets are monthly and per provider, so they ignore the period buttons above. They have
+          their own card (Monthly budgets), where they can be set. */}
 
-      {nothing ? <div className="mt-4"><Empty>No calls recorded for this harness and period.</Empty></div> : (
+      {nothing ? <div className="mt-4"><Empty>No calls recorded for this provider and period.</Empty></div> : (
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[1fr_1.4fr]">
           <div className="space-y-5">
             <DailyBars days={usage.byDay} />
             {provider === 'all' && harnessRows.length > 0 && (
               <div>
-                <span className="eyebrow">By harness</span>
+                <span className="eyebrow">By provider</span>
                 <div className="mt-2 space-y-3">
                   {harnessRows.map((p) => (
                     <div key={p.provider}>
@@ -550,8 +585,8 @@ export default function Settings() {
     <div className="space-y-5">
       <h2 className="font-display text-2xl font-semibold text-ink">Settings</h2>
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.6fr_1fr]">
-        <HarnessCard settings={settings.data} reload={reloadAll} />
-        <SecretsCard secrets={settings.data?.secrets || {}} settings={settings.data?.settings} reload={settings.reload} />
+        <JobModelsCard settings={settings.data} reload={reloadAll} />
+        <SecretsCard secrets={settings.data?.secrets || {}} settings={settings.data?.settings} reload={() => { settings.reload(); loadProviders({ fresh: true }); }} />
       </div>
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
         <LibraryRootCard />
@@ -560,6 +595,7 @@ export default function Settings() {
       <VersionsCard />
       <TimeZoneCard settings={settings.data?.settings} reload={settings.reload} />
       <RepositoriesCard key={rootRev} settings={settings.data} reloadSettings={settings.reload} />
+      <BudgetsCard usage={usage.data} settings={settings.data} reload={reloadAll} />
       <UsageCard usage={usage.data} period={usagePeriod} onPeriod={setUsagePeriod}
         provider={usageProvider} onProvider={setUsageProvider} />
     </div>

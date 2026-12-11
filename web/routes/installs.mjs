@@ -1,5 +1,5 @@
 /**
- * routes/installs.mjs — install, uninstall and update this repo's skills, mods and Kiro workflows
+ * routes/installs.mjs — install, uninstall and update this repo's skills, workflows and MCP registrations
  * on this machine, per harness.
  *
  * Unlike the browse routes, these WRITE — but only installed copies, never the canonical source.
@@ -11,12 +11,10 @@
  */
 
 import {
-  SKILL_HARNESSES, INSTALL_KINDS, InstallError, statusOf, applyInstall, updateInstalls, skillInstallSummary, claudeCli,
+  SKILL_HARNESSES, INSTALL_KINDS, InstallError, statusOf, applyInstall, updateInstalls, skillInstallSummary,
 } from '../../tooling/installs-lib.mjs';
 import { installRepos } from '../../tooling/repo-settings.mjs';
 import { loadMachineEnv } from '../../tooling/machine-env.mjs';
-import { resolveClaudeBinary } from '../../lib/claude-code.mjs';
-import { resetInstallCache } from '../../lib/mod-scan.mjs';
 import { acquireLock, LockHeldError } from '../../lib/locks.mjs';
 import { recordAudit } from '../../lib/audit.mjs';
 import { sendJson, readJsonBody, HttpError } from '../http-util.mjs';
@@ -27,13 +25,11 @@ export const INSTALL_LOCK = 'install-update';
 // would see on this machine.
 loadMachineEnv();
 
-/** What every action needs: the repos a workflow can go into, and the claude CLI for mods. */
+/** What every action needs: the repos a workflow can go into. */
 export function installContext() {
-  const binary = resolveClaudeBinary();
   return {
     // Read fresh on every call, so a location changed in Settings applies to the next click.
     repos: async () => installRepos(),
-    cli: (args) => claudeCli(args, { binary }),
   };
 }
 
@@ -53,12 +49,10 @@ function withLock(fn) {
 
 /** Run the auto-update once. Shared by the route and the scheduler job. */
 export async function runInstallUpdate(ctx = installContext()) {
-  const result = await updateInstalls({ ...ctx, repos: await ctx.repos() });
-  resetInstallCache();
-  return result;
+  return updateInstalls({ ...ctx, repos: await ctx.repos() });
 }
 
-/** `ctx` is a test seam: { repos(), cli(args), home?, skillsSrc?, workflowsSrc?, modsSrc? }. */
+/** `ctx` is a test seam: { repos(), home?, skillsSrc?, workflowsSrc?, modsSrc? }. */
 export function registerInstallRoutes(router, { ctx = installContext() } = {}) {
   const opts = async () => ({ ...ctx, repos: await ctx.repos() });
 
@@ -91,7 +85,6 @@ export function registerInstallRoutes(router, { ctx = installContext() } = {}) {
         return await applyInstall(params.kind, params.name, action, targets, await opts());
       } catch (err) { throw toHttp(err); }
     });
-    if (params.kind === 'mod') resetInstallCache();
     recordAudit(`install-${action}`, { kind: params.kind, name: params.name, targets, results: out.results });
     sendJson(res, 200, out);
   });

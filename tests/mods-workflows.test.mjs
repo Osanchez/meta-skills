@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanSource, readMod, listModNames, parsePluginList, installState, installCommand } from '../lib/mod-scan.mjs';
+import { scanSource, readMod, listModNames, installCommand } from '../lib/mod-scan.mjs';
 import { parseYamlSubset } from '../tooling/workflows-lib.mjs';
 import { validateRecipe, listRecipes, recipeSummary, outputRefs, projectionStatus } from '../lib/workflow-recipe.mjs';
 import { createRouter } from '../web/router.mjs';
@@ -100,12 +100,7 @@ test('a symlink inside a mod is not followed or listed', async () => {
   assert.ok(!(await readMod('demo-mod', dir)).files.some((f) => f.startsWith('escape')));
 });
 
-test('install state is unknown, not "not installed", when the CLI cannot be asked', () => {
-  assert.equal(installState('x', { available: false, reason: 'no cli', plugins: [] }).state, 'unknown');
-  const listed = { available: true, plugins: parsePluginList([{ id: 'x@app-mods', version: '1', scope: 'user', enabled: true }]) };
-  assert.deepEqual(listed.plugins[0], { name: 'x', marketplace: 'app-mods', version: '1', scope: 'user', enabled: true });
-  assert.equal(installState('x', listed).state, 'installed');
-  assert.equal(installState('y', listed).state, 'not-installed');
+test('the mod install command points at the plugin marketplace', () => {
   assert.equal(installCommand('x'), '/plugin install x --marketplace <owner>/<library-repo>');
 });
 
@@ -225,13 +220,11 @@ test('mod routes list, detail, and serve only package files', async () => {
   const modsDir = tmp(); const skillsDir = tmp();
   fixtureMod(modsDir);
   write(skillsDir, 'review-jira-ticket/SKILL.md', '---\nname: review-jira-ticket\n---\n');
-  const listInstalled = async () => ({ available: false, reason: 'test', plugins: [] });
-  const { server, base } = await serve((r) => registerModRoutes(r, { modsDir, skillsDir, listInstalled, repoRoot: tmp() }));
+  const { server, base } = await serve((r) => registerModRoutes(r, { modsDir, skillsDir, repoRoot: tmp() }));
   try {
     const list = await (await fetch(`${base}/api/mods`)).json();
     assert.equal(list.mods.length, 1);
     assert.equal(list.mods[0].companionSkillExists, true);
-    assert.equal(list.mods[0].install.state, 'unknown');
     assert.equal(list.mods[0].owner, 'Someone');
     assert.equal(list.mods[0].readme, undefined, 'the list stays light');
     const detail = await (await fetch(`${base}/api/mods/demo-mod`)).json();

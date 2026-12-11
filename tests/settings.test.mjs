@@ -96,6 +96,8 @@ test('describeSettings reports every settable field with its help text', (t) => 
       // usage card draws; nothing reads them to start or stop spending, so the worst case of abuse
       // is a misleading bar.
       'budgets.claude-code.monthlyUsd', 'budgets.kiro-cli.monthlyCredits',
+      // Same reasoning, per registry provider: dollars per month for anthropic, gemini and openrouter.
+      'budgets.anthropic.monthlyUsd', 'budgets.gemini.monthlyUsd', 'budgets.openrouter.monthlyUsd',
       // Writable over HTTP deliberately: the blob-guard strategy is meant to be switched from the
       // Settings page to compare strategies on the same corpus. Worst case of abuse is a wrong
       // cohesion verdict on a draft a human still reviews — no spend, nothing live.
@@ -146,7 +148,7 @@ async function startApp(supervisor) {
   return { server, base: `http://127.0.0.1:${server.address().port}` };
 }
 
-test('GET /api/settings reports capture install state and the two harnesses', async (t) => {
+test('GET /api/settings reports capture install state and the registry providers', async (t) => {
   isolateConfig(t);
   const { server, base } = await startApp(null);
   t.after(() => server.close());
@@ -158,9 +160,9 @@ test('GET /api/settings reports capture install state and the two harnesses', as
   assert.equal('scheduler.enabled' in data.settings, false, 'the scheduler switch is gone');
   assert.equal('delivery.prMode' in data.settings, false, 'delivery mode is gone');
   assert.deepEqual(data.provider.options, ['api', 'claude-code', 'kiro-cli']);
-  assert.deepEqual(data.harnesses.map((h) => h.id), ['api', 'claude-code', 'kiro-cli']);
-  const api = data.harnesses.find((h) => h.id === 'api');
-  assert.equal(api.available, true);
+  assert.deepEqual(data.harnesses.map((h) => h.id), ['anthropic', 'gemini', 'openrouter']);
+  const api = data.harnesses.find((h) => h.id === 'anthropic');
+  assert.equal(typeof api.available, 'boolean', 'availability is whether the key is set');
   assert.deepEqual(api.models.map((m) => m.id), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
   assert.equal('authoringToken' in data, false, 'no gateway token');
 });
@@ -199,12 +201,13 @@ test('the health route reflects a settings change without a restart', async (t) 
   t.after(() => server.close());
 
   const before = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(before.authoring.provider, 'api');
+  assert.equal(before.authoring.provider, 'anthropic');
+  assert.equal(before.sandbox, 'basic');
 
-  patchConfigOverride({ 'authoring.provider': 'kiro-cli' });
+  patchConfigOverride({ 'evaluation.sandbox': 'uid' });
 
   const after = await (await fetch(`${base}/api/health`)).json();
-  assert.equal(after.authoring.provider, 'kiro-cli', 'the route reads config per request, so a change shows up immediately');
+  assert.equal(after.sandbox, 'uid', 'the route reads config per request, so a change shows up immediately');
 });
 
 test('the shipped rate table holds only Claude Code fallback rates, all well-formed', () => {
@@ -252,7 +255,7 @@ test('PATCH /api/secrets sets the API key live; neither response nor audit recor
   assert.equal(res.status, 200);
   assert.equal(text.includes(fake), false, 'response carries no value');
   assert.equal(JSON.parse(text).secrets.ANTHROPIC_API_KEY.last4, '0000');
-  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.apiKeySet, true);
+  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.keySet.anthropic, true);
   assert.equal(existsSync(AUDIT_LOG_PATH) && readFileSync(AUDIT_LOG_PATH, 'utf8').includes(fake), false, 'audit record carries no value');
   assert.match(readFileSync(AUDIT_LOG_PATH, 'utf8'), /secrets-changed/);
 
@@ -261,5 +264,5 @@ test('PATCH /api/secrets sets the API key live; neither response nor audit recor
   assert.equal((await bad.text()).includes('TESTONLY1111'), false);
 
   await patch({ ANTHROPIC_API_KEY: null });
-  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.apiKeySet, false, 'health is not stale after a clear');
+  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.keySet.anthropic, false, 'health is not stale after a clear');
 });

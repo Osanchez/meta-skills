@@ -687,6 +687,8 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
   const [err, setErr] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const [tier3Warning, setTier3Warning] = useState(null);
+  const [tier3Unpriced, setTier3Unpriced] = useState(null);
+  const [tier3Accept, setTier3Accept] = useState(false);
   const [tier3Msg, setTier3Msg] = useState('');
   // In the URL, not component state: deleting a file reloads the candidate, this component
   // remounts, and useState would drop the reviewer back to Gates having lost the open file.
@@ -728,12 +730,14 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
     try {
       const res = await api.runTier3(c.skillName, 'lift', { runs: 3, confirmed: false });
       setTier3Warning(res.warning);
+      setTier3Unpriced(res.estimate?.pricing?.unpriced === true ? res.estimate.pricing : null);
+      setTier3Accept(false);
     } catch (e) { setErr(e.message); } finally { setBusy(null); }
   };
   const runTier3 = async () => {
     setBusy('tier3'); setErr('');
     try {
-      await api.runTier3(c.skillName, 'lift', { runs: 3, confirmed: true });
+      await api.runTier3(c.skillName, 'lift', { runs: 3, confirmed: true, confirmUnpriced: Boolean(tier3Unpriced && tier3Accept) });
       setTier3Warning(null);
       setTier3Msg('Started. This takes a few minutes. When it finishes, the result appears on the Evaluation tab and approval unlocks here.');
     } catch (e) { setErr(e.message); } finally { setBusy(null); }
@@ -898,8 +902,14 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
                 tier3Warning ? (
                   <div className="mt-2 space-y-2 rounded-md bg-warn-soft p-2 text-xs text-warn">
                     <p>⚠ {tier3Warning}</p>
+                    {tier3Unpriced ? (
+                      <label className="flex cursor-pointer items-start gap-2">
+                        <input type="checkbox" checked={tier3Accept} onChange={(e) => setTier3Accept(e.target.checked)} />
+                        <span>{tier3Unpriced.model ?? 'The agent model'} has no known price, so this run's cost is unknown, not zero. I want to run anyway.</span>
+                      </label>
+                    ) : null}
                     <div className="flex gap-2">
-                      <button className="btn btn-primary !py-1" disabled={busy} onClick={runTier3}>Confirm and run (this costs real money)</button>
+                      <button className="btn btn-primary !py-1" disabled={busy || (tier3Unpriced && !tier3Accept)} onClick={runTier3}>Confirm and run (this costs real money)</button>
                       <button className="btn !py-1" disabled={busy} onClick={() => setTier3Warning(null)}>Cancel</button>
                     </div>
                   </div>

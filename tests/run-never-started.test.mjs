@@ -67,15 +67,10 @@ test('a spawn that cannot start is reported as a non-start, with what was missin
   assert.match(src, /const started = res\.error\?\.code !== 'ENOENT'/, 'and a non-start is flagged as one');
 });
 
-test('serve.sh resolves the claude binary, not just node', () => {
+test('serve.sh resolves node only: Tier-3 runs use meta-skills\' own agent, not a claude binary', () => {
   const src = readFileSync(join(APP_ROOT, 'bin/serve.sh'), 'utf8');
-  // The unit inherits a minimal PATH. serve.sh already knew that about node and had to learn it
-  // about the agent CLI, which is what a Tier-3 run actually shells out to.
-  assert.match(src, /resolve_claude\(\)/);
-  assert.match(src, /export BENCH_CLAUDE_BIN=/);
-  assert.match(src, /\$HOME\/\.local\/bin\/claude/, 'the common install location is searched');
-  // Not fatal: the server does far more than Tier-3 runs.
-  assert.match(src, /WARNING — could not find the 'claude' CLI/);
+  assert.match(src, /resolve_node\(\)/);
+  assert.doesNotMatch(src, /resolve_claude|BENCH_CLAUDE_BIN|CLAUDE=/);
 });
 
 /**

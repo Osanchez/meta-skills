@@ -38,6 +38,9 @@ services:
       METASKILLS_PYTHON: "python3"
       # Never let the container rewrite host hook settings.
       METASKILLS_CAPTURE_AUTOINSTALL: "0"
+      # Tells the app it runs in a container (skips the install-update job, which would copy skills into
+      # the container HOME that no host tool reads).
+      METASKILLS_IN_CONTAINER: "1"
     volumes:
       - "..:${METASKILLS_APP_DIR:-/app}"
       # Demo repos: set METASKILLS_REPOS_DIR (docker-compose.repos.yaml mounts it at the same path).

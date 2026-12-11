@@ -111,8 +111,7 @@ Authoring, chat, summaries and the judge use the Anthropic API by default.
 - The key is billed to a Claude Console organization, not to a claude.ai plan. Some plans include
   claimable API credits; check your account.
 - A Claude Code login token is not an API key and will not work here.
-- Tier-3 runs execute the Claude Code CLI (`claude`) with the same key.
-- Kiro CLI is optional, as an alternative harness.
+- Tier-3 runs use meta-skills' own agent loop with the configured provider. Meta-skills does not run Claude Code or Kiro; it only reads their session files and writes their file formats.
 
 Default model per job (all configurable per job in Settings or `config.default.json`):
 

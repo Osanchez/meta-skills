@@ -5,6 +5,8 @@ import { useApi } from './useApi.js';
 import { api } from './api.js';
 import { Loading } from './components/ui.jsx';
 import { setDisplayTimeZone, useDisplayTimeZone } from './time.js';
+import { useProviders } from './hooks/useProviders.js';
+import { missingKeysText } from './providerJobs.js';
 
 // Route-level code splitting: one chunk per view, loaded on first visit. The single bundle had
 // grown to ~548 kB (react-markdown alone is a large share, and only two views use it) — every
@@ -39,7 +41,11 @@ function SkillRedirect() {
 
 function HealthDots() {
   const { data } = useApi(() => api.health(), []);
+  const settings = useApi(() => api.settings(), []);
+  const providers = useProviders().data;
   if (!data) return null;
+  // Which key each job actually needs, from the saved per-job providers and the registry's key flags.
+  const keyProblem = settings.data?.settings && providers ? missingKeysText(settings.data.settings, providers) : null;
   // Only the two inputs the pipeline cannot run without, and that nothing else on screen reports.
   // `scheduler` and `delivery` were dropped: the Schedules page already shows per-job state far more
   // usefully than one aggregate dot, and the GitHub token is a Settings concern that matters at the
@@ -50,12 +56,9 @@ function HealthDots() {
       data.capture?.enabled
         ? 'Session capture hooks are installed — work is being recorded for the pipeline.'
         : 'Capture hooks are NOT installed, so nothing is being recorded. Run: npm run ms:capture:install'],
-    ['authoring', data.authoring?.cliFound,
-      data.authoring?.provider === 'api'
-        ? (data.authoring.apiKeySet ? 'ANTHROPIC_API_KEY is set, so authoring can run through the Anthropic API.' : 'ANTHROPIC_API_KEY is not set, so authoring cannot run through the Anthropic API. Set it in .env.')
-        : data.authoring?.cliFound
-        ? `The ${data.authoring.provider} CLI is on this machine, so authoring can run.`
-        : `The ${data.authoring?.provider ?? 'selected'} CLI was not found, so authoring cannot run. Install it, or set its path in .env.`],
+    ['providers', providers && settings.data?.settings ? !keyProblem : null,
+      !providers || !settings.data?.settings ? 'Checking which provider keys are set.'
+        : keyProblem ?? 'Every job uses a provider whose API key is set.'],
   ];
   return (
     <div className="hidden md:flex items-center gap-2">

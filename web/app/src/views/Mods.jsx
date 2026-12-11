@@ -6,7 +6,6 @@ import { useUrlState } from '../hooks/useUrlState.js';
 import { Card, SectionTitle, Pill, Empty, Loading, ErrorNote, Stat } from '../components/ui.jsx';
 import Markdown from '../components/Markdown.jsx';
 import SkillFiles from '../components/SkillFiles.jsx';
-import { InstallSummary } from '../components/InstallDialog.jsx';
 import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems, schemaOf } from '../search.js';
 import { DataTable } from '../components/DataTable.jsx';
@@ -23,16 +22,15 @@ const MOD_SCHEMA = schemaOf([
   ['skill', (m) => m.companionSkill, 'companion skill'],
   ['tag', (m) => m.tags, 'tags', { aliases: ['tags'] }],
   ['owner', (m) => m.owner, 'owner'],
-  ['installed', (m) => (m.install?.state === 'installed' ? ['yes', 'claude', 'claude-code'] : m.install?.state === 'not-installed' ? ['no'] : []), 'installed:yes / installed:no (Claude Code)', { text: false }],
   ['version', (m) => m.version, 'plugin version', { text: false }],
-], { examples: ['hook:tool.call', 'installed:no', 'command:review', 'skill:review-jira-ticket'] });
+], { examples: ['hook:tool.call', 'command:review', 'skill:review-jira-ticket'] });
 
 /**
  * Mods — Claude Code plugins of function hooks, from `.ai-shared/mods/`.
  *
  * What a card says a mod hooks and registers comes from a static scan of its source (the literals
- * `claude plugin validate` reads). Install state is the local CLI's answer; when the hub cannot ask
- * it, the badge says "unknown" with the reason rather than claiming the mod is not installed.
+ * `claude plugin validate` reads). The hub browses, validates and packages mods; it does not run the
+ * claude CLI, so it shows no install state.
  */
 
 function rel(iso) {
@@ -54,16 +52,6 @@ export function CopyLine({ text, label = 'Copy' }) {
   );
 }
 
-function InstallBadge({ install }) {
-  if (!install) return null;
-  if (install.state === 'installed') {
-    const bits = [install.scope && `${install.scope} scope`, install.enabled === false && 'disabled'].filter(Boolean).join(' · ');
-    return <Pill tone={install.enabled === false ? 'warn' : 'ok'} title={bits || 'Installed'}>{install.enabled === false ? 'installed · off' : 'installed'}</Pill>;
-  }
-  if (install.state === 'not-installed') return <Pill tone="outline" title="The local claude CLI does not list this mod.">not installed</Pill>;
-  return <Pill tone="muted" title={install.reason || "Couldn't ask the claude CLI."}>install unknown</Pill>;
-}
-
 function Chips({ label, items, tone = 'muted', prefix = '' }) {
   if (!items?.length) return null;
   return (
@@ -75,7 +63,6 @@ function Chips({ label, items, tone = 'muted', prefix = '' }) {
 }
 
 const listText = (items, prefix = '') => (items?.length ? <span className="text-xs">{items.map((x) => `${prefix}${x}`).join(', ')}</span> : <span className="text-muted">—</span>);
-const installState = (m) => (m.install?.state === 'installed' ? (m.install.enabled === false ? 'installed, off' : 'installed') : m.install?.state === 'not-installed' ? 'not installed' : 'unknown');
 
 const MOD_COLUMNS = [
   {
@@ -87,7 +74,6 @@ const MOD_COLUMNS = [
       </div>
     ),
   },
-  { id: 'installed', label: 'Installed', width: 130, filter: 'values', defaultFilter: true, title: 'Whether the local claude CLI lists this mod.', value: installState, render: (m) => <InstallBadge install={m.install} /> },
   { id: 'hooks', label: 'Hooks', width: 200, filter: 'values', defaultFilter: true, value: (m) => m.events ?? [], render: (m) => listText(m.events) },
   { id: 'commands', label: 'Commands', width: 160, filter: 'values', value: (m) => m.commands ?? [], render: (m) => listText(m.commands, '/') },
   { id: 'version', label: 'Version', width: 90, value: (m) => m.version || null, className: 'font-mono text-xs text-muted' },
@@ -125,16 +111,13 @@ function ModList() {
 
       {!mp.present ? (
         <div className="rounded-xl2 border border-hair-strong bg-warn-soft p-3 text-sm text-warn">
-          No <code className="font-mono">.claude-plugin/marketplace.json</code> at the repo root yet, so no mod can be installed. Generate it in the skill library (a library with a build step: <code className="font-mono">npm run ai:sync</code>).
+          No <code className="font-mono">.claude-plugin/marketplace.json</code> at the repo root yet, so no mod can be packaged for sharing. Generate it in the skill library (a library with a build step: <code className="font-mono">npm run ai:sync</code>).
         </div>
-      ) : null}
-      {!data.cli.available ? (
-        <div className="text-[11px] text-muted" title={data.cli.reason || ''}>Can't tell which mods are installed: {data.cli.reason}</div>
       ) : null}
 
       {data.mods.length > 0 && (
         <SearchBox value={q} onChange={setQ} schema={MOD_SCHEMA} warnings={warnings}
-          placeholder="Search, or filter with hook:, command:, skill:, installed:no" />
+          placeholder="Search, or filter with hook:, command:, skill:" />
       )}
 
       {data.mods.length === 0 ? (
@@ -183,14 +166,10 @@ function ModDetail({ name }) {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="font-display text-2xl font-semibold text-ink">{d.name}</h2>
-              <InstallBadge install={d.install} />
             </div>
             {d.description ? <p className="mt-1 text-sm text-muted">{d.description}</p> : null}
           </div>
           <span className="text-xs text-muted">{d.uncommitted ? 'uncommitted' : rel(d.lastModifiedAt)}</span>
-        </div>
-        <div className="mt-4 border-t border-hair pt-4">
-          <InstallSummary kind="mod" name={d.name} onChanged={reload} />
         </div>
         <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-5">
           <Stat k="Version" v={d.version || '—'} />
@@ -199,11 +178,7 @@ function ModDetail({ name }) {
           <Stat k="Tests" v={d.testCases} sub={`${d.testFiles} file${d.testFiles === 1 ? '' : 's'}`} />
           <Stat k="Owner" v={d.owner || '—'} sub={d.ownerSource} />
         </div>
-        <div className="mt-5 space-y-2">
-          <SectionTitle info="Manage installs above does the same thing. To do it yourself, paste this into Claude Code, answer y to add the marketplace, then pick a scope.">Install by hand</SectionTitle>
-          <CopyLine text={d.installCommand} />
-          {!d.inMarketplace ? <div className="text-[11px] text-warn">Not in the marketplace file yet. Run npm run ai:sync to add it.</div> : null}
-        </div>
+        {!d.inMarketplace ? <div className="mt-3 text-[11px] text-warn">Not in the marketplace file yet. Run npm run ai:sync to add it.</div> : null}
       </Card>
 
       {d.problems?.length ? (

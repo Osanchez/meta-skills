@@ -14,7 +14,7 @@ import SkillFiles from '../components/SkillFiles.jsx';
 import { RunCostRows } from '../components/RunCost.jsx';
 import { RunProgress, RunOutcome, RunLogToggle } from '../components/RunProgress.jsx';
 import { HarnessBadge } from '../components/HarnessBadge.jsx';
-import { harnessMeta, installHarnessMeta } from '../harness.js';
+import { harnessMeta, installHarnessMeta, resultGroupKey } from '../harness.js';
 import { HarnessChip, RepoChip } from '../components/HarnessChip.jsx';
 import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems } from '../search.js';
@@ -866,9 +866,9 @@ function ScoreBreakdown({ d }) {
       // WHICH ENGINE the evidence came from. Harnesses measure differently and are never pooled,
       // so a reader weighing these points needs to know whose run they are reading.
       note: d.tier3?.liftMeasured
-        ? <>Evidence from the newest run, on <HarnessBadge id={d.tier3.harness} />
+        ? <>Evidence from the newest run, on <HarnessBadge id={resultGroupKey(d.tier3)} />{d.tier3.headlineIsLegacy ? ' (legacy: no current-provider run yet)' : ''}
           {d.tier3.harnesses?.length > 1
-            ? <>. {d.tier3.harnesses.length - 1} other harness(es) also measured this skill. Each one is shown on its own under Live agent run below.</>
+            ? <>. {d.tier3.harnesses.length - 1} other provider/model group(s) also measured this skill. Each one is shown on its own under Live agent run below.</>
             : null}</>
         : null,
     },
@@ -1218,14 +1218,15 @@ function EfficiencyBreakdown({ cc }) {
  * which engine is being read is never a matter of remembering.
  */
 function Tier3Results({ t3, name }) {
-  const ids = t3.harnesses?.length ? t3.harnesses : [t3.harness ?? 'unknown-harness'];
-  const headline = t3.harness ?? ids[0];
+  // `harnesses` are comparability-group keys: provider|model|loopVersion, or a legacy/unknown id.
+  const headline = resultGroupKey(t3);
+  const ids = t3.harnesses?.length ? t3.harnesses : [headline];
   const [sel, setSel] = useState(headline);
   const shown = (sel !== headline && t3.byHarness?.[sel]) || t3;
   return (
     <div className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="text-muted">Measured on</span>
+        <span className="text-muted">Measured on (provider · model · loop)</span>
         {ids.map((id) => (
           <button key={id} type="button" onClick={() => setSel(id)} aria-pressed={sel === id}
             className={`rounded-pill transition-shadow ${sel === id ? 'ring-2 ring-accent/60' : 'opacity-70 hover:opacity-100'}`}
@@ -1236,11 +1237,16 @@ function Tier3Results({ t3, name }) {
         {ids.length > 1 ? (
           <span className="text-muted">
             · These are separate experiments, never pooled together. The score uses the newest run, which was on{' '}
-            <span className="text-ink">{harnessMeta(headline).label}</span>.
+            <span className="text-ink">{harnessMeta(headline).text}</span>.
           </span>
         ) : (
-          <span className="text-muted">· No other harness has measured this skill yet.</span>
+          <span className="text-muted">· No other provider or model has measured this skill yet.</span>
         )}
+        {t3.headlineIsLegacy ? (
+          <span className="w-full text-warn" data-testid="legacy-headline">
+            Every stored result is from a legacy run ({harnessMeta(headline).label}). It is shown because nothing newer exists, and it is not comparable with a current provider's runs.
+          </span>
+        ) : null}
       </div>
       <Tier3Verdict t3={shown} name={name} />
     </div>
@@ -1437,7 +1443,7 @@ function Tests({ d, reload }) {
         feeds={comp ? `counts toward Evidence: ${comp.empirical.earned} of ${comp.empirical.of} score points (half the total)` : null}
         result={live ? `${live.kind ?? 'lift'} ${live.status === 'running' ? 'running now' : 'queued'}`
           : !t3 ? 'never run' : t3.liftMeasured === false ? 'no lift result'
-            : `${t3.specStale ? 'measured · STALE' : 'measured'} · ${(t3.harnesses?.length ? t3.harnesses : [t3.harness]).map((h) => harnessMeta(h).label).join(' + ')}`}
+            : `${t3.specStale ? 'measured · STALE' : 'measured'} · ${(t3.harnesses?.length ? t3.harnesses : [resultGroupKey(t3)]).map((h) => harnessMeta(h).text).join(' + ')}`}
         resultTone={live ? 'accent' : !t3 ? 'warn' : t3.verdict === 'REGRESSION' ? 'bad' : t3.specStale ? 'warn' : 'ok'}
         defaultOpen={!!live}
         doesNotProve="anything with fewer than 3 runs per condition. Agent runs vary, so one run is a hint, never a verdict.">
@@ -1496,6 +1502,10 @@ function ConfirmRunModal({ skill, kind, plan, busy, onConfirm, onClose }) {
   // Queue state as the server saw it when it built this plan — used only to say whether this submit
   // STARTS the line or joins it. Those are different waits, not different money decisions any more.
   const q = plan.queue;
+  // An agent model with no known price and a provider that reports none: the spend is unknown, and
+  // unknown is never treated as free, so starting needs its own explicit yes.
+  const unpriced = est?.pricing?.unpriced === true;
+  const [acceptUnpriced, setAcceptUnpriced] = useState(false);
 
   return (
     <Modal onClose={onClose} className="max-w-lg">
@@ -1508,7 +1518,7 @@ function ConfirmRunModal({ skill, kind, plan, busy, onConfirm, onClose }) {
         <div className="well mt-3 space-y-1 p-3">
           {est ? (
             <>
-              <Row k="Harness (from Settings)" v={`${est.harness} · bills ${est.spendUnit}`} />
+              <Row k="Provider (from Settings)" v={`${est.harnessLabel ?? est.harness}${est.pricing?.model ? ` · ${est.pricing.model}` : ''} · bills ${est.spendUnit}`} />
               <Row k="Runs per condition (K)" v={est.runsPerCondition} />
               <Row k="Conditions" v={est.conditions.join(' vs ')} />
               {est.cases != null && kind === 'regression' && <Row k="Control tasks (probes)" v={est.cases} />}
@@ -1558,6 +1568,20 @@ function ConfirmRunModal({ skill, kind, plan, busy, onConfirm, onClose }) {
             You can stop the line from the <Link to="/dashboard" className="text-accent hover:underline">Dashboard</Link> at
             any time. It stops once the current run finishes.
           </p>
+          {unpriced && (
+            <div className="rounded-md bg-warn-soft p-2 text-warn" data-testid="unpriced-warning">
+              <p>
+                ⚠ <strong>{est.pricing.model ?? 'This model'}</strong> has no known price, and {est.harnessLabel ?? est.pricing.provider} does
+                not report what a call cost. This run's spend would be <strong>unknown, not zero</strong>, and it
+                would not count toward your monthly cap until a price is known. Add rates for the model, or pick a
+                priced one in Settings, to avoid this.
+              </p>
+              <label className="mt-1.5 flex cursor-pointer items-start gap-2">
+                <input type="checkbox" checked={acceptUnpriced} onChange={(e) => setAcceptUnpriced(e.target.checked)} />
+                <span>I understand the cost is unknown and want to run anyway.</span>
+              </label>
+            </div>
+          )}
           {q?.alreadyQueued && (
             <p className="text-warn">
               ⚠ This skill already has a {kind} entry queued or running. Confirming will not add a
@@ -1579,7 +1603,8 @@ function ConfirmRunModal({ skill, kind, plan, busy, onConfirm, onClose }) {
               stapled to an action the reader has already chosen and read a full dialog about; the
               facts above it already say how many live invocations this makes and what it has cost
               before. A button that argues with you is not more honest, only harder to press. */}
-          <button className="btn btn-primary !py-1.5" disabled={busy} onClick={onConfirm}>
+          <button className="btn btn-primary !py-1.5" disabled={busy || (unpriced && !acceptUnpriced)}
+            onClick={() => onConfirm(unpriced ? { confirmUnpriced: true } : {})}>
             Confirm and run
           </button>
         </div>
@@ -1720,10 +1745,10 @@ function Tier3Kind({ name, kind, queue, reloadQueue, children }) {
    * Submit the run. It goes into the measurement queue and starts the loop if nothing is draining,
    * so "run" and "queue" are one action rather than two doors onto the same spending.
    */
-  const confirmAndRun = async () => {
+  const confirmAndRun = async (opts = {}) => {
     setBusy(true); setErr('');
     try {
-      await api.runTier3(name, kind, { runs, confirmed: true });
+      await api.runTier3(name, kind, { runs, confirmed: true, confirmUnpriced: opts.confirmUnpriced === true });
       setWarning(null);
       reloadQueue?.();
     } catch (e) { setErr(e.message); } finally { setBusy(false); }

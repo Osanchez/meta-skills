@@ -1,60 +1,15 @@
 /**
  * live-progress.test.mjs — an agent run the review page can actually watch.
  *
- * Found on a real auto-fix: the providers ran the CLI synchronously, which froze the hub's event
- * loop for the whole call; the page's stream connected only after the run had failed, the `failed`
- * event had gone out to nobody, and the button said "Working its magic…" forever. Pinned here:
- * the runner does not block, both providers stream progress, and the hub replays a run to a page
- * that connects late — marking the replay so the page does not act on it twice.
+ * Progress parsing for stream-json events (kept for legacy transcripts and the agent loop), and the hub
+ * replaying a run to a page that connects late — marking the replay so the page does not act on it twice.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
-import { runCli } from '../lib/cli-run.mjs';
-import {
-  buildClaudeArgs, chatCompletion as claudeChat,
-} from '../lib/claude-code.mjs';
 import { parseStreamResult, claudeEventToProgress } from '../lib/providers/progress.mjs';
-import { chatCompletion as kiroChat } from '../lib/kiro-cli.mjs';
 import { SseHub } from '../web/sse.mjs';
-
-function script(t, name, body) {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-live-'));
-  const bin = join(dir, name);
-  writeFileSync(bin, `#!/bin/sh\n${body}\n`);
-  chmodSync(bin, 0o755);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return { bin, dir };
-}
-
-// ─── runner ──────────────────────────────────────────────────────────────────
-
-test('runCli streams lines as they arrive and does not block the event loop', async (t) => {
-  const { bin } = script(t, 'slow', "echo one; sleep 0.3; printf 'two\\r'; echo three >&2; sleep 0.3; echo four");
-  let ticks = 0;
-  const timer = setInterval(() => { ticks += 1; }, 50);
-  const lines = [];
-  const errs = [];
-  const { stdout, stderr } = await runCli(bin, [], { onStdoutLine: (l) => lines.push(l), onStderrLine: (l) => errs.push(l) });
-  clearInterval(timer);
-  assert.ok(ticks >= 5, `timers kept firing during the run (got ${ticks})`);
-  assert.deepEqual(lines, ['one', 'two', 'four'], 'a \\r ends a line too');
-  assert.deepEqual(errs, ['three']);
-  assert.match(stdout, /one\ntwo\rfour\n/);
-  assert.equal(stderr, 'three\n');
-});
-
-test('runCli rejects on timeout, non-zero exit, and a missing binary — never a truncated success', async (t) => {
-  const { bin: hang } = script(t, 'hang', 'echo partial; sleep 5');
-  await assert.rejects(runCli(hang, [], { timeoutMs: 200, killGraceMs: 100 }), (e) => e.timedOut === true && e.code === 'ETIMEDOUT');
-  const { bin: fail } = script(t, 'fail', 'echo boom >&2; exit 3');
-  await assert.rejects(runCli(fail, []), (e) => e.status === 3 && /boom/.test(e.stderr));
-  await assert.rejects(runCli(join(tmpdir(), 'no-such-cli-xyz'), []), (e) => e.code === 'ENOENT');
-});
 
 // ─── Claude stream-json ──────────────────────────────────────────────────────
 
@@ -80,38 +35,6 @@ test('claudeEventToProgress: deltas, tool calls and lifecycle — full messages 
   }), [{ kind: 'tool', name: 'Read', detail: '/r/SKILL.md' }]);
   assert.match(claudeEventToProgress(RESULT)[0].text, /Model reply received in 19s · \$0\.37/);
   assert.deepEqual(claudeEventToProgress({ type: 'user' }), []);
-});
-
-test('buildClaudeArgs asks for stream-json with --verbose and partial messages', () => {
-  const args = buildClaudeArgs({ composed: 'x' });
-  const i = args.indexOf('--output-format');
-  assert.equal(args[i + 1], 'stream-json');
-  assert.ok(args.includes('--verbose'), 'the CLI refuses stream-json under -p without --verbose');
-  assert.ok(args.includes('--include-partial-messages'));
-});
-
-test('the Claude provider reports progress while it runs and returns the final result', async (t) => {
-  const lines = [
-    { type: 'system', subtype: 'init', model: 'claude-sonnet-5' },
-    { type: 'stream_event', event: { delta: { type: 'text_delta', text: '{"files"' } } },
-    { type: 'stream_event', event: { delta: { type: 'text_delta', text: ':[]}' } } },
-    RESULT,
-  ].map((o) => JSON.stringify(o)).join('\n');
-  const { bin } = script(t, 'claude', `cat <<'EOF'\n${lines}\nEOF`);
-  const seen = [];
-  const res = await claudeChat({ messages: [{ role: 'user', content: 'hi' }], responseFormat: { type: 'json_object' } },
-    { config: {}, binary: bin, onProgress: (p) => seen.push(p) });
-  assert.equal(res.choices[0].message.content, '{"files":[]}');
-  assert.deepEqual(seen.map((p) => p.kind), ['status', 'text', 'text', 'status']);
-});
-
-test('the Kiro provider reports its stdout lines, colour codes removed', async (t) => {
-  const E = String.fromCharCode(27);
-  const { bin } = script(t, 'kiro-cli', `printf '${E}[32mReading the skill${E}[0m\\n\\n{"files":[]}\\n'; printf ' > Credits: 0.04\\n' >&2`);
-  const seen = [];
-  await kiroChat({ messages: [{ role: 'user', content: 'hi' }], responseFormat: { type: 'json_object' } },
-    { config: {}, binary: bin, onProgress: (p) => seen.push(p) });
-  assert.deepEqual(seen, [{ kind: 'line', text: 'Reading the skill' }, { kind: 'line', text: '{"files":[]}' }]);
 });
 
 // ─── replay ──────────────────────────────────────────────────────────────────

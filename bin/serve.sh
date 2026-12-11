@@ -33,41 +33,6 @@ if [ -z "$NODE" ]; then
   exit 1
 fi
 
-# THE SAME GOTCHA, ONE LEVEL DOWN — and it cost a whole eval run before it was noticed. A Tier-3
-# run shells out to the `claude` CLI, which npm/the installer puts in ~/.local/bin or a nvm bin dir;
-# a systemd user unit inherits a minimal PATH containing neither. The spawn then fails ENOENT, and
-# because the harness records a spawn failure per trial rather than throwing, the run completed in
-# 13 seconds and reported "done" with no cost. Resolving it here — the one place that already knows
-# how to find things systemd cannot — is what stops that happening again.
-#
-# BENCH_CLAUDE_BIN is the override the harness already honours (eval-harness.mjs resolveBinary).
-resolve_claude() {
-  if [ -n "${BENCH_CLAUDE_BIN:-}" ] && [ -x "${BENCH_CLAUDE_BIN}" ]; then echo "$BENCH_CLAUDE_BIN"; return; fi
-  if command -v claude >/dev/null 2>&1; then command -v claude; return; fi
-  local c
-  for c in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" "$HOME/bin/claude"; do
-    if [ -x "$c" ]; then echo "$c"; return; fi
-  done
-  c="$(ls -d "$HOME"/.nvm/versions/node/*/bin/claude 2>/dev/null | sort -V | tail -1 || true)"
-  if [ -n "$c" ] && [ -x "$c" ]; then echo "$c"; return; fi
-  echo ""; return
-}
-
-CLAUDE="$(resolve_claude)"
-if [ -n "$CLAUDE" ]; then
-  export BENCH_CLAUDE_BIN="$CLAUDE"
-  # Its directory goes on PATH too: the CLI shells out to helpers of its own, and a bare exec path
-  # with an empty PATH around it is the next ENOENT waiting to happen.
-  export PATH="$(dirname "$CLAUDE"):${PATH:-/usr/local/bin:/usr/bin:/bin}"
-else
-  # NOT fatal: the server does far more than Tier-3 runs, and refusing to start would trade a
-  # broken feature for a broken app. It is loud, and /api/health reports it, so it cannot be
-  # discovered only by paying for a run that then does nothing.
-  echo "serve.sh: WARNING — could not find the 'claude' CLI. Tier-3 evaluation runs will fail to" >&2
-  echo "  spawn (ENOENT). Set BENCH_CLAUDE_BIN to its absolute path in $MS/.env" >&2
-  echo "  (get it with: command -v claude)" >&2
-fi
-
 # Auto-reload, scoped deliberately to SERVER-side code. A bare `node --watch` also reacts to writes
 # under state/ (sessions, candidates, logs) — which this server makes constantly — and would restart
 # itself in a loop. It must also NOT watch web/app or web/dist: cli.mjs rebuilds the frontend into

@@ -15,12 +15,32 @@ import { planContractRun } from '../../bench/run-contract-lift.mjs';
 import { librarySkills, routingPrompts, ROUTING_OWNER } from '../../bench/run-routing.mjs';
 import { readRoutingResult } from '../../bench/lib/routing-result.mjs';
 import { queueEventSinks } from './eval-queue.mjs';
-import { describeRunner } from '../../lib/providers/registry.mjs';
+import { describeRunner, resolveJob } from '../../lib/providers/registry.mjs';
+import { plannedCost } from '../../bench/lib/confirm-cost.mjs';
 
 /** How a runner bills, from the registry: credits (legacy Kiro) or tokens and dollars. */
 const billedIn = (harness) => (describeRunner(harness).billing === 'credits' ? 'credits' : 'tokens and dollars');
 
 const KINDS = new Set(['lift', 'regression', 'contract']);
+
+/**
+ * Whether the agent job's model has a known price, for the confirm dialog. `unpriced` means no
+ * rates and a provider that reports no cost: the spend is unknown, never $0, and the run is refused
+ * unless the caller confirms it (body.confirmUnpriced -> the runner's --confirm-unpriced).
+ */
+function agentPricing() {
+  try {
+    const config = getConfig();
+    const job = resolveJob('agent', config);
+    const c = plannedCost({ provider: job.provider, model: job.model, plannedTrials: 1, config });
+    return { provider: job.provider, model: job.model, basis: c.basis, unpriced: c.basis === 'unpriced' };
+  } catch {
+    return null;
+  }
+}
+
+/** Runner args that carry the user's explicit "the cost is unknown, run anyway". */
+const unpricedArgs = (body) => (body?.confirmUnpriced === true ? ['--confirm-unpriced'] : []);
 
 /**
  * Refuse a Tier-3 start that would reach the monthly cap. `plannedUsd` is the same projection the
@@ -87,14 +107,14 @@ export function registerTier3Routes(router, { sseHub }) {
         warning: `This installs all ${library.length} skills and runs ${prompts} trigger prompt(s) from ${skills.length} skill(s) ${runs} time(s) each. That is `
           + `${trials} live agent invocation(s) via ${harness}, billed in ${billedIn(harness)}. `
           + 'Each prompt runs to the end, and outside systems are replaced by stand-ins.',
-        estimate: { cost: projectRunCost({ skill: ROUTING_OWNER, kind: 'routing', trials }) },
+        estimate: { cost: projectRunCost({ skill: ROUTING_OWNER, kind: 'routing', trials }), pricing: agentPricing() },
       });
       return;
     }
     const alreadyRunning = queueLoopActive();
     // Joining a running queue starts nothing; the cap is checked when the loop would START.
     if (!alreadyRunning) refuseOverBudget(projectRunCost({ skill: ROUTING_OWNER, kind: 'routing', trials }).projectedUsd);
-    const extraArgs = skills.length === library.length ? [] : ['--skills', skills.join(',')];
+    const extraArgs = [...(skills.length === library.length ? [] : ['--skills', skills.join(',')]), ...unpricedArgs(body)];
     const { added } = addEntries({ skills: [ROUTING_OWNER], kind: 'routing', runs, harness, invocations: trials, extraArgs });
     if (!alreadyRunning) {
       startQueue({ confirmed: true, ...queueEventSinks(sseHub) }).catch((err) => {
@@ -165,6 +185,8 @@ export function registerTier3Routes(router, { sseHub }) {
         // answer the question they were actually asking. `basis`/`trials`/`min`/`max` ride along so
         // no surface can render the mean on its own — see lib/run-cost.mjs.
         cost: projectRunCost({ skill: name, kind, trials }),
+        // Lets the dialog explain an unknown price and ask for a separate confirmation.
+        pricing: agentPricing(),
       };
       // States what the run does and what it bills in, once. The reader has already chosen to open
       // this dialog and the rows above it carry the counts and the measured cost; repeating "REAL
@@ -204,7 +226,7 @@ export function registerTier3Routes(router, { sseHub }) {
       const plannedTrials = exact ?? runs * 2 * (kind === 'lift' ? 1 : 0);
       refuseOverBudget(projectRunCost({ skill: name, kind, trials: plannedTrials }).projectedUsd);
     }
-    const { queue, added } = addEntries({ skills: [name], kind, runs, harness, invocations: exact });
+    const { queue, added } = addEntries({ skills: [name], kind, runs, harness, invocations: exact, extraArgs: unpricedArgs(body) });
     const entry = added[0] ?? queue.entries.find((e) => e.skill === name && e.kind === kind && e.status !== 'done');
     const ahead = queue.entries.filter((e) => e.status === 'queued' && e.id !== entry?.id).length;
 

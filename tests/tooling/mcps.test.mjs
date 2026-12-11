@@ -40,11 +40,10 @@ test('each harness gets its own entry format', () => {
   assert.deepEqual(entryFor('codex', mcp), { url: 'http://h/mcp', bearer_token_env_var: 'TOK' });
 });
 
-test('install writes every harness config, without the claude CLI', async (t) => {
+test('install writes every harness config directly', async (t) => {
   const s = sandbox(t);
   s.addMcp('demo', { bearerTokenEnv: 'DEMO_TOKEN', autoApprove: ['read_it'] });
-  const missing = async () => ({ ok: false, missing: true, stderr: '' });
-  const { results, status } = await installMcp('demo', 'all', { ...s.opts, claude: missing });
+  const { results, status } = await installMcp('demo', 'all', s.opts);
   assert.ok(results.every((r) => r.ok), JSON.stringify(results));
   assert.ok(status.targets.every((x) => x.state === 'installed'));
   assert.equal(read(join(s.home, '.claude.json')).mcpServers.demo.url, 'http://127.0.0.1:9000/mcp');
@@ -52,19 +51,6 @@ test('install writes every harness config, without the claude CLI', async (t) =>
   assert.ok(read(join(s.home, '.cursor/mcp.json')).mcpServers.demo);
   assert.deepEqual(read(join(s.home, '.copilot/mcp-config.json')).mcpServers.demo.tools, ['*']);
   assert.match(readFileSync(join(s.home, '.codex/config.toml'), 'utf8'), /\[mcp_servers\.demo\]\nurl = "http:\/\/127\.0\.0\.1:9000\/mcp"\nbearer_token_env_var = "DEMO_TOKEN"/);
-});
-
-test('the claude CLI is used when present', async (t) => {
-  const s = sandbox(t);
-  s.addMcp('demo', { bearerTokenEnv: 'TOK' });
-  const calls = [];
-  const claude = async (args) => { calls.push(args.join(' ')); return { ok: true, missing: false, stderr: '' }; };
-  await installMcp('demo', ['claude-code'], { ...s.opts, claude });
-  assert.deepEqual(calls, [
-    'mcp remove --scope user demo',
-    'mcp add --scope user --transport http demo http://127.0.0.1:9000/mcp --header Authorization: Bearer ${TOK}',
-  ]);
-  assert.ok(!existsSync(join(s.home, '.claude.json')), 'the CLI owns the file');
 });
 
 test('other servers and settings in a config are kept', async (t) => {

@@ -98,19 +98,15 @@
     "agent": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" }
   },
   "authoring": {
-    "_providerNote": "api (default) = the Anthropic API, read from ANTHROPIC_API_KEY, with cost computed from authoring.rates. claude-code = the local Claude Code CLI, the same path bench/ uses: no token, no output cap, real reported cost, and the only provider that can read your repos while drafting. kiro-cli = the local Kiro CLI: a DIFFERENT model family, which is what lets a skill be evaluated by a family other than the one that authored it. Reports credits, not tokens or dollars, so its spend shows as unpriced. Model and effort are set per harness under authoring.byHarness.",
+    "_providerNote": "LEGACY. Which provider runs a job is set under models.<job>; the Anthropic API (key in ANTHROPIC_API_KEY) is the default. The old values claude-code and kiro-cli are ignored: meta-skills no longer runs either CLI. api is still read as an alias of anthropic. Model and effort live under models.<job>; authoring.byHarness.api is read only as a fallback.",
     "provider": "api",
     "byHarness": {
       "api": {
         "model": "claude-opus-5-5",
         "effort": "medium"
-      },
-      "claude-code": {
-        "model": "",
-        "effort": ""
       }
     },
-    "_modelsNote": "Per-job model for the api provider. A job maps to a model id, or to {model, effort}; a job not listed here uses authoring.byHarness.api. Job names: author (skill drafting), autofix (Auto-fix), chat (Author-with-an-agent chat and intake), tests (test drafts), probes (probe drafts), atlas (cluster naming and domain suggestions), summaries (session and window summaries), judge (contract rubric grading; evaluation.judge.model overrides it).",
+    "_modelsNote": "LEGACY per-job model for the Anthropic provider (models.<job> wins). A job maps to a model id, or to {model, effort}; a job not listed here uses authoring.byHarness.api. Job names: author (skill drafting), autofix (Auto-fix), chat (Author-with-an-agent chat and intake), tests (test drafts), probes (probe drafts), atlas (cluster naming and domain suggestions), summaries (session and window summaries), judge (contract rubric grading; evaluation.judge.model overrides it).",
     "models": {
       "author": "claude-opus-5-5",
       "autofix": "claude-opus-5-5",
@@ -125,7 +121,7 @@
     "maxAttempts": 3,
     "maxCallsPerCandidate": 6,
     "monthlyTokenBudget": 0,
-    "_ratesNote": "USD per 1M tokens. For the api provider these rows ARE the cost: every call's cost is computed from them (cacheReadPer1M and cacheWritePer1M default to 0.1x and 1.25x the input rate when omitted). For claude-code they are a FALLBACK, used only when a call reports no cost. kiro-cli bills credits, which are never converted to dollars. A model with no row reports unknown cost, never 0.",
+    "_ratesNote": "USD per 1M tokens. For the Anthropic provider these rows ARE the cost: every call's cost is computed from them (cacheReadPer1M and cacheWritePer1M default to 0.1x and 1.25x the input rate when omitted). Legacy claude-code and kiro-cli rows in the usage log keep their own units (dollars measured, credits) and are never converted. A model with no row reports unknown cost, never 0.",
     "rates": {
       "claude-opus-5-5": {
         "inputPer1M": 4.0,
@@ -187,7 +183,7 @@
     }
   },
   "budgets": {
-    "_note": "One monthly budget per harness, in the unit it bills in: Claude Code in dollars, Kiro in credits. 0 means no budget. totalMonthlyUsd is one combined dollar cap across the Anthropic API and the Claude Code CLI.",
+    "_note": "LEGACY per-harness budgets for old Claude Code (dollars) and Kiro (credits) usage rows, which are still read for history. 0 means no budget. totalMonthlyUsd is one combined dollar cap across every provider.",
     "totalMonthlyUsd": 40,
     "claude-code": {
       "monthlyUsd": 0
@@ -253,8 +249,8 @@
     "ticketPrefix": ""
   },
   "evaluation": {
-    "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). The default is Claude Sonnet 5.5 through the Anthropic API. A judge from the same model family as the agent is allowed, but it mostly measures agreement, so every result records familyCheck (same, different or agent-family-unknown). kiro-cli with an OpenAI model is the way to get a different family.",
-    "_agentModelNote": "The model the Tier-3 Claude Code agent runs on (passed to the bench runners as BENCH_MODEL). An explicit BENCH_MODEL in the environment wins.",
+    "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). The default is Claude Sonnet 5.5 through the Anthropic API. A judge from the same model family as the agent is allowed, but it mostly measures agreement, so every result records familyCheck (same, different or agent-family-unknown). Pick a judge on another provider (for example Gemini) to get a different family.",
+    "_agentModelNote": "LEGACY: the model the Tier-3 agent runs on. models.agent wins; this is read only when it is absent.",
     "agentModel": "claude-sonnet-5-5",
     "_sandboxNote": "How Tier-3 agent runs are isolated: basic (default) = env allowlist only; uid = also run as a separate unprivileged user. Runs record the value used.",
     "sandbox": "basic",

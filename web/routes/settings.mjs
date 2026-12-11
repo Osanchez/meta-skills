@@ -20,15 +20,13 @@ import { describeSecrets, patchSecrets, SecretWriteError } from '../../lib/secre
 import { summarizeUsage } from '../../lib/usage.mjs';
 import { authoringRepoAccess } from '../../lib/repo-access.mjs';
 import { evaluationHarness } from '../../lib/config.mjs';
-import { HARNESSES, HARNESS_IDS, API_MODELS, kiroModels, claudeModels, cliEfforts, resetModelCaches, harnessSettings } from '../../lib/harness.mjs';
+import { PROVIDERS, EFFORT_LEVELS, modelsFor, resolveJob } from '../../lib/providers/registry.mjs';
 import { collectVersions } from '../../lib/versions.mjs';
-import { STATE_DIR } from '../../lib/paths.mjs';
 import { describeWorkspaceRoot, setWorkspaceRoot, WorkspaceRootError } from '../../tooling/workspace-root.mjs';
 import { describeLibraryRoot, setLibraryRoot, LibraryRootError } from '../../lib/library-root.mjs';
-import { join } from 'node:path';
 
 
-async function payload(supervisor, { fresh = false } = {}) {
+async function payload(supervisor) {
   const config = getConfig();
   return {
     settings: describeSettings(config),
@@ -37,7 +35,7 @@ async function payload(supervisor, { fresh = false } = {}) {
       current: config.authoring.provider ?? 'api',
       options: SETTABLE_SETTINGS['authoring.provider'].values,
     },
-    harnesses: await describeHarnesses(config, { fresh }),
+    harnesses: describeHarnesses(config),
     workspaceRoot: describeWorkspaceRoot(),
     libraryRoot: describeLibraryRoot(),
     // Each harness's monthly budget and this month's spend against it, in that harness's unit.
@@ -69,62 +67,33 @@ async function payload(supervisor, { fresh = false } = {}) {
 }
 
 /**
- * Every harness with its model and effort options, so the UI can offer the right vocabulary per
- * harness rather than one shared list. Model discovery differs per harness and that is REPORTED
- * (`modelSource`), because a static list presented as a discovered one is a guess in disguise.
+ * Every provider with its model and effort options, from the registry — nothing is discovered by
+ * running a CLI. `available` is whether the provider's API key is set (presence only). `selected`
+ * is what the author job resolves to when it uses that provider.
  */
-async function describeHarnesses(config, { fresh = false } = {}) {
-  if (fresh) resetModelCaches();
-  // Installed-or-not comes from the versions check (each CLI asked once, in parallel, cached), so
-  // this page never blocks on a CLI starting up.
-  const versions = await collectVersions({ fresh });
-  // The API has no binary, so it is always selectable; the key itself is reported by /api/health.
-  const installed = (id) => id === 'api' || (versions.items.find((v) => v.id === id)?.installed ?? false);
-  const [claude, kiro, claudeEfforts, kiroEfforts] = await Promise.all([
-    claudeModels({ fresh, cacheDir: join(STATE_DIR, 'models') }),
-    kiroModels({ fresh }),
-    cliEfforts('claude-code', { fresh }),
-    cliEfforts('kiro-cli', { fresh }),
-  ]);
+function describeHarnesses(config) {
+  const author = resolveJob('author', config);
   const out = [];
-  for (const id of HARNESS_IDS) {
-    const meta = HARNESSES[id];
-    const sel = harnessSettings(config, id);
-    let models = [];
-    let modelError = null;
-    let modelOrigin = null;
-    let efforts = meta.efforts;
-    if (id === 'api') {
-      models = API_MODELS.map((m) => ({ ...m }));
-      modelOrigin = 'the Anthropic models this app is set up for (a fixed list, not fetched)';
-    } else if (id === 'kiro-cli') {
-      models = kiro.models.map((m) => ({
-        id: m.id, label: m.label, group: m.group,
-        // Kiro publishes no $/credit rate, so the multiplier is a RELATIVE signal only.
-        hint: [m.rateMultiplier != null ? `${m.rateMultiplier}x credits` : null,
-          m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k context` : null].filter(Boolean).join(' · '),
-      }));
-      modelError = kiro.error;
-      modelOrigin = 'the list kiro-cli reports';
-      efforts = kiroEfforts;
-    } else if (id === 'claude-code') {
-      models = claude.models.map((m) => ({ id: m.id, label: m.label, group: m.group, hint: m.id }));
-      modelError = claude.error;
-      modelOrigin = claude.source === 'api' ? "Anthropic's model list (ANTHROPIC_API_KEY)" : 'the model names your installed Claude Code knows';
-      efforts = claudeEfforts;
-    }
+  for (const p of Object.values(PROVIDERS)) {
     out.push({
-      ...meta, models, modelError, modelOrigin, efforts,
-      selected: { model: sel.model, effort: sel.effort },
-      available: installed(id),
+      id: p.id,
+      label: p.label,
+      needsToken: true,
+      keyEnv: p.keyEnv,
+      modelSource: 'static',
+      modelOrigin: 'the provider registry (a fixed list, not fetched)',
+      modelError: null,
+      efforts: EFFORT_LEVELS,
+      models: modelsFor(p.id, config).map((m) => ({ id: m.id, label: m.label, group: p.label, hint: m.id })),
+      selected: author.provider === p.id ? { model: author.model ?? '', effort: author.effort ?? '' } : { model: '', effort: '' },
+      available: Boolean(process.env[p.keyEnv]),
     });
   }
   return out;
 }
 
 export function registerSettingsRoutes(router, { supervisor } = {}) {
-  // ?fresh=1 asks every CLI again for its models and effort levels instead of using the cached lists.
-  router.get('/api/settings', async (req, res, { query }) => sendJson(res, 200, await payload(supervisor, { fresh: query.fresh === '1' })));
+  router.get('/api/settings', async (req, res, { query }) => sendJson(res, 200, await payload(supervisor)));
 
   /** What is installed and which version: this app, its runtime, every harness. */
   router.get('/api/versions', async (req, res, { query }) => sendJson(res, 200, await collectVersions({ fresh: query.fresh === '1' })));

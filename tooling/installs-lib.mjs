@@ -1,8 +1,7 @@
-// installs-lib.mjs — per-user installs of this repo's skills, mods and Kiro workflows.
+// installs-lib.mjs — per-user installs of this repo's skills and Kiro workflows.
 //
-// A skill reaches a harness by being copied into that harness's home skill directory; a mod by
-// `claude plugin install` from the app-mods folder marketplace; a workflow by being copied into a
-// registered repo's .kiro/workflows/. Each install is a choice one person makes, so nothing here
+// A skill reaches a harness by being copied into that harness's home skill directory; a workflow by being
+// copied into a registered repo's .kiro/workflows/. Each install is a choice one person makes, so nothing here
 // installs everywhere by default. The CLI (installs.mjs), ai:setup, ai:sync and the meta-skills hub
 // all go through these functions, so they cannot disagree about what is installed where.
 //
@@ -18,14 +17,12 @@ import { existsSync, readFileSync } from 'fs';
 import { join, resolve, relative, sep } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
-import { execFile } from 'child_process';
 import { packageCopyFilter, isExcludedFromPackage } from './skill-package.mjs';
 import { parseSimpleYaml } from './config.mjs';
 import {
   WORKFLOWS_SRC, KIRO_WORKFLOWS_DIR, WORKFLOW_PROVENANCE, listWorkflowFiles, readProvenance, workflowStem,
 } from './workflows-lib.mjs';
-import { REPO_ROOT, MODS_SRC, MARKETPLACE_NAME } from './mods-lib.mjs';
-import { planInstall } from './install-mods.mjs';
+import { REPO_ROOT } from './mods-lib.mjs';
 import { extractFrontmatter } from './judge-skills.mjs';
 import { workspaceRoot } from './workspace-root.mjs';
 import { mcpStatus, installMcp, uninstallMcp, updateMcps, McpError } from './mcps-lib.mjs';
@@ -56,7 +53,7 @@ export const SKILL_HARNESSES = [
 /** Every repo-level skill folder any harness reads — what an eval checkout must be free of. */
 export const PROJECT_SKILL_DIRS = [...new Set(SKILL_HARNESSES.map((h) => h.projectDir))];
 
-export const INSTALL_KINDS = ['skill', 'mod', 'workflow', 'mcp'];
+export const INSTALL_KINDS = ['skill', 'workflow', 'mcp'];
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export class InstallError extends Error {
@@ -405,91 +402,7 @@ export async function uninstallWorkflow(stem, targets = 'all', { repos, workflow
   return { results, status: await workflowStatus(stem, { repos, workflowsSrc }) };
 }
 
-// ─── Mods (Claude Code plugins) ─────────────────────────────────────────────────────────────────
-
-export async function canonicalMods(modsSrc = MODS_SRC) {
-  if (!existsSync(modsSrc)) return [];
-  return (await readdir(modsSrc, { withFileTypes: true }))
-    .filter((e) => e.isDirectory() && existsSync(join(modsSrc, e.name, '.claude-plugin', 'plugin.json')))
-    .map((e) => e.name)
-    .sort();
-}
-
-/** Run the claude CLI. `runner` is a test seam with execFile's signature. */
-export function claudeCli(args, { binary = 'claude', runner = execFile } = {}) {
-  return new Promise((done) => {
-    runner(binary, args, { timeout: 120_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout = '', stderr = '') => {
-      done({ ok: !err, code: err ? (err.code ?? 1) : 0, stdout: String(stdout), stderr: String(stderr), error: err ? err.message : null });
-    });
-  });
-}
-
-function lastJson(stdout) {
-  for (const line of stdout.trim().split('\n').reverse()) { try { return JSON.parse(line); } catch { /* next */ } }
-  try { return JSON.parse(stdout); } catch { return null; }
-}
-
-/** `claude plugin list --json` rows, or `{ available: false }` when the CLI cannot be asked. */
-export async function listPlugins(cli) {
-  const r = await cli(['plugin', 'list', '--json']);
-  if (!r.ok) return { available: false, reason: r.error || r.stderr.trim() || `exit ${r.code}`, plugins: [] };
-  const rows = lastJson(r.stdout);
-  return { available: Array.isArray(rows), reason: Array.isArray(rows) ? null : 'claude plugin list did not return JSON', plugins: Array.isArray(rows) ? rows : [] };
-}
-
-/** One target: Claude Code. `outdated` when the installed version trails the folder's. */
-export async function modStatus(name, { cli, plugins, modsSrc = MODS_SRC } = {}) {
-  if (!(await canonicalMods(modsSrc)).includes(name)) throw new InstallError(`no such mod: ${name}`, 404);
-  const listed = plugins ?? await listPlugins(cli);
-  const base = { id: 'claude-code', label: 'Claude Code', harness: 'claude-code', path: `${name}@${MARKETPLACE_NAME}` };
-  if (!listed.available) return { kind: 'mod', name, cliAvailable: false, reason: listed.reason, targets: [{ ...base, state: 'unknown', reason: listed.reason }] };
-  const row = listed.plugins.find((p) => p.id === `${name}@${MARKETPLACE_NAME}`);
-  let state = 'absent';
-  if (row) state = row.folderVersion && row.version && row.folderVersion !== row.version ? 'outdated' : 'installed';
-  return { kind: 'mod', name, cliAvailable: true, targets: [{ ...base, state, version: row?.version ?? null, folderVersion: row?.folderVersion ?? null }] };
-}
-
-function checkModTargets(targets) {
-  if (targets === 'all' || targets == null) return;
-  const ids = Array.isArray(targets) ? targets : [targets];
-  if (ids.some((id) => id !== 'claude-code')) throw new InstallError('mods install into Claude Code only');
-}
-
-export async function installMod(name, targets = 'all', { cli, modsSrc = MODS_SRC, repoRoot = REPO_ROOT } = {}) {
-  checkModTargets(targets);
-  const before = await modStatus(name, { cli, modsSrc });
-  const t = before.targets[0];
-  if (!before.cliAvailable) throw new InstallError(`cannot reach the claude CLI: ${before.reason}`, 503);
-  if (t.state === 'installed') return { results: [{ id: t.id, ok: true, action: 'unchanged' }], status: before };
-  let steps;
-  if (t.state === 'outdated') {
-    steps = [{ args: ['plugin', 'update', `${name}@${MARKETPLACE_NAME}`, '--scope', 'user'] }];
-  } else {
-    const marketplaces = lastJson((await cli(['plugin', 'marketplace', 'list', '--json'])).stdout) || [];
-    steps = planInstall({ marketplaces, installed: [], wanted: [name], repoRoot });
-  }
-  for (const step of steps) {
-    const r = await cli(step.args);
-    if (!r.ok) return { results: [{ id: t.id, ok: false, action: 'failed', reason: `claude ${step.args.join(' ')}: ${r.stderr.trim() || r.error}` }], status: await modStatus(name, { cli, modsSrc }) };
-  }
-  return { results: [{ id: t.id, ok: true, action: t.state === 'outdated' ? 'updated' : 'installed' }], status: await modStatus(name, { cli, modsSrc }) };
-}
-
-export async function uninstallMod(name, targets = 'all', { cli, modsSrc = MODS_SRC } = {}) {
-  checkModTargets(targets);
-  const before = await modStatus(name, { cli, modsSrc });
-  const t = before.targets[0];
-  if (!before.cliAvailable) throw new InstallError(`cannot reach the claude CLI: ${before.reason}`, 503);
-  if (t.state === 'absent') return { results: [{ id: t.id, ok: true, action: 'unchanged' }], status: before };
-  const r = await cli(['plugin', 'uninstall', `${name}@${MARKETPLACE_NAME}`, '--scope', 'user']);
-  const result = r.ok ? { id: t.id, ok: true, action: 'removed' } : { id: t.id, ok: false, action: 'failed', reason: r.stderr.trim() || r.error };
-  return { results: [result], status: await modStatus(name, { cli, modsSrc }) };
-}
-
 // ─── One entry point per action, and the auto-update ────────────────────────────────────────────
-
-/** The claude CLI wrapper mcps-lib expects, from the one this module uses. */
-const mcpClaude = (cli) => (cli ? (args) => cli(args).then((r) => ({ ...r, missing: r.code === 'ENOENT' })) : null);
 
 /** MCP errors carry their own status; surface them as install errors so callers handle one type. */
 async function asInstallError(fn) {
@@ -503,7 +416,6 @@ export async function statusOf(kind, name, opts = {}) {
   if (kind === 'mcp') return asInstallError(() => mcpStatus(name, { home: opts.mcpHome ?? homedir() }));
   if (kind === 'skill') return skillStatus(name, opts);
   if (kind === 'workflow') return workflowStatus(name, opts);
-  if (kind === 'mod') return modStatus(name, opts);
   throw new InstallError(`unknown kind: ${kind}`);
 }
 
@@ -511,12 +423,11 @@ export async function applyInstall(kind, name, action, targets, opts = {}) {
   if (!['install', 'uninstall'].includes(action)) throw new InstallError(`unknown action: ${action}`);
   if (kind === 'mcp') {
     const fn = action === 'install' ? installMcp : uninstallMcp;
-    return asInstallError(() => fn(name, targets, { home: opts.mcpHome ?? homedir(), claude: mcpClaude(opts.cli) }));
+    return asInstallError(() => fn(name, targets, { home: opts.mcpHome ?? homedir() }));
   }
   const fn = {
     skill: { install: installSkill, uninstall: uninstallSkill },
     workflow: { install: installWorkflow, uninstall: uninstallWorkflow },
-    mod: { install: installMod, uninstall: uninstallMod },
   }[kind];
   if (!fn) throw new InstallError(`unknown kind: ${kind}`);
   return fn[action](name, targets, opts);
@@ -525,9 +436,9 @@ export async function applyInstall(kind, name, action, targets, opts = {}) {
 /**
  * Bring every owned install in line with the source: refresh outdated copies, and remove copies of
  * skills or recipes that left the source. Absent targets are never touched — an update follows
- * the installs a person chose and never adds one. Mods update when `cli` is given.
+ * the installs a person chose and never adds one. 
  */
-export async function updateInstalls({ home = installHome(), skillsSrc = SKILLS_SRC, repos = [], workflowsSrc = WORKFLOWS_SRC, cli = null, modsSrc = MODS_SRC, dryRun = false, mcps = skillsSrc === SKILLS_SRC } = {}) {
+export async function updateInstalls({ home = installHome(), skillsSrc = SKILLS_SRC, repos = [], workflowsSrc = WORKFLOWS_SRC, dryRun = false, mcps = skillsSrc === SKILLS_SRC } = {}) {
   const changes = [];
   const errors = [];
   const names = new Set(await canonicalSkills(skillsSrc));
@@ -574,24 +485,11 @@ export async function updateInstalls({ home = installHome(), skillsSrc = SKILLS_
     if (!dryRun && keep.length !== owned.length) await writeOwned(destDir, keep);
   }
 
-  if (cli) {
-    const listed = await listPlugins(cli);
-    if (listed.available) {
-      for (const name of await canonicalMods(modsSrc)) {
-        const s = await modStatus(name, { cli, plugins: listed, modsSrc });
-        if (s.targets[0].state !== 'outdated') continue;
-        if (dryRun) { changes.push({ kind: 'mod', name, target: 'claude-code', action: 'updated' }); continue; }
-        const r = await cli(['plugin', 'update', `${name}@${MARKETPLACE_NAME}`, '--scope', 'user']);
-        if (r.ok) changes.push({ kind: 'mod', name, target: 'claude-code', action: 'updated' });
-        else errors.push({ kind: 'mod', name, target: 'claude-code', error: r.stderr.trim() || r.error });
-      }
-    }
-  }
   // MCP registrations this repo wrote follow the manifest's url. Skipped in sandboxed calls (tests
   // pass their own skills source), so an update there never touches the real harness configs.
   if (mcps) {
     // MCP configs are read by each harness from the real home folder, whatever the root folder is.
-    const m = await updateMcps({ home: homedir(), claude: mcpClaude(cli), dryRun });
+    const m = await updateMcps({ home: homedir(), dryRun });
     changes.push(...m.changes);
     errors.push(...m.errors);
   }
