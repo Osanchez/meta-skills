@@ -214,6 +214,11 @@ function BudgetsBlock({ settings, current, reload }) {
         <span className="text-[11px] text-muted">resets each calendar month · 0 means no budget</span>
       </div>
       <BudgetRow key={b.harness} b={b} reload={reload} />
+      {settings.budgetTotalMonthlyUsd > 0 ? (
+        <div className="mt-2 text-[11px] text-muted">
+          Combined cap across the API and Claude Code: ${settings.budgetTotalMonthlyUsd} per month (budgets.totalMonthlyUsd, set in the config file).
+        </div>
+      ) : null}
     </div>
   );
 }

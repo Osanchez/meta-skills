@@ -181,3 +181,12 @@ test('runTier3 records the stub\'s kind on the record and starts the record with
   assert.equal(record.progress.lastLine, 'plain line only');
   assert.deepEqual(record.progress.trials, []);
 });
+
+test('tier3ChildEnv takes BENCH_MODEL from evaluation.agentModel when unset, and an explicit one wins', async () => {
+  const { tier3ChildEnv } = await import('../lib/tier3-runner.mjs');
+  const cfg = { evaluation: { agentModel: 'claude-sonnet-5-5' } };
+  assert.equal(tier3ChildEnv(cfg, {}).BENCH_MODEL, 'claude-sonnet-5-5');
+  assert.equal(tier3ChildEnv(cfg, { BENCH_MODEL: 'explicit-model' }).BENCH_MODEL, 'explicit-model');
+  assert.equal(tier3ChildEnv({ evaluation: {} }, {}).BENCH_MODEL, undefined, 'no config value, no variable');
+  assert.equal(tier3ChildEnv(cfg, {}).BENCH_PROGRESS_STREAM, '1');
+});

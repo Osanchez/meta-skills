@@ -123,7 +123,7 @@ Default model per job (all configurable per job in Settings or `config.default.j
 | Judge | `claude-sonnet-5-5` |
 
 Spend is capped by one monthly budget, `budgets.totalMonthlyUsd` (set to 40 by default). Calls
-and Tier-3 starts are refused once it is reached. <!-- VERIFY: cap default of 40 and enforcement land with units A2/A4 -->
+and Tier-3 starts are refused once it is reached.
 See [docs/configuration.md](docs/configuration.md).
 
 ## Architecture

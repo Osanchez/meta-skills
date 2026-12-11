@@ -145,3 +145,12 @@ test('repoDirs trust fs_read ONLY — read access never becomes write access', a
   // The prompt names the repo so fs_read knows where to look.
   assert.ok(args.some((a) => a.includes('/r/web-app')), 'repo path is in the prompt');
 });
+
+test('a json_schema request takes the same JSON path as json_object', async (t) => {
+  const { bin, argv } = stubCli(t, { reply: 'Here:\n{"a":1}\nthanks' });
+  const res = await chatCompletion(
+    { messages: [{ role: 'user', content: 'hi' }], responseFormat: { type: 'json_schema', schema: { type: 'object' } } },
+    { config: {}, binary: bin });
+  assert.equal(res.choices[0].message.content, '{"a":1}', 'the object is extracted from the prose');
+  assert.ok(argv().join('\n').includes('Reply with a single JSON object'), 'the JSON instruction is in the prompt');
+});

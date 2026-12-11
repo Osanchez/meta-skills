@@ -29,9 +29,9 @@ empty. Turn jobs on in **Schedules** once you have sessions.
 
 ## Models
 
-`authoring.provider` picks the harness: the Anthropic API, the local Claude Code CLI, or Kiro CLI. <!-- VERIFY: provider default is "api" after unit A2 -->
+`authoring.provider` picks the harness: the Anthropic API, the local Claude Code CLI, or Kiro CLI.
 Model and effort are set per harness under `authoring.byHarness`, with optional per-job overrides
-in `models.<job>`. Jobs are author, autofix, chat, tests, atlas, summaries and judge. <!-- VERIFY: models.<job> key names after unit A2 -->
+in `models.<job>`. Jobs are author, autofix, chat, tests, atlas, summaries and judge.
 
 | Job | Default |
 |---|---|
@@ -39,6 +39,7 @@ in `models.<job>`. Jobs are author, autofix, chat, tests, atlas, summaries and j
 | summaries, atlas | `claude-haiku-5-5` |
 | tests (test and probe drafts) | `claude-sonnet-5-5` |
 | judge | `claude-sonnet-5-5` |
+| Tier-3 agent (`evaluation.agentModel`) | `claude-sonnet-5-5` |
 
 `authoring.rates` holds USD-per-1M-token rates, used to price calls that report no cost. A model
 with no row reports unknown cost, never 0.
@@ -48,7 +49,7 @@ provider only. Under the API provider it is not supported.
 
 ## Budget
 
-`budgets.totalMonthlyUsd` is one combined monthly cap in dollars, `40` by default. <!-- VERIFY: default and enforcement land with A2/A4 -->
+`budgets.totalMonthlyUsd` is one combined monthly cap in dollars, `40` by default.
 It counts API spend and Tier-3 runs from `state/llm-usage.jsonl`, and covers only what this hub
 spent, not account-wide spend. Kiro bills credits, which are never converted to dollars
 (`budgets.kiro-cli.monthlyCredits`). `0` means no budget.

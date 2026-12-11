@@ -93,7 +93,7 @@
         "effort": "medium"
       },
       "claude-code": {
-        "model": "claude-sonnet-5-5",
+        "model": "",
         "effort": ""
       }
     },
@@ -241,6 +241,8 @@
   },
   "evaluation": {
     "_note": "The LLM judge for open-ended output in a contract lift run (lib/judge.mjs). The default is Claude Sonnet 5.5 through the Anthropic API. A judge from the same model family as the agent is allowed, but it mostly measures agreement, so every result records familyCheck (same, different or agent-family-unknown). kiro-cli with an OpenAI model is the way to get a different family.",
+    "_agentModelNote": "The model the Tier-3 Claude Code agent runs on (passed to the bench runners as BENCH_MODEL). An explicit BENCH_MODEL in the environment wins.",
+    "agentModel": "claude-sonnet-5-5",
     "judge": {
       "provider": "api",
       "model": "claude-sonnet-5-5"

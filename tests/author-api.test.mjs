@@ -82,7 +82,7 @@ test('a truncated api response (max_tokens) fails the candidate with the truncat
   );
 });
 
-test('CLI providers still get json_object, not a schema', async (t) => {
+test('CLI providers get the same json_schema request as api', async (t) => {
   const skillName = `ms-test-cli-fmt-${randomHex(4)}`;
   const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
   t.after(() => {
@@ -95,7 +95,8 @@ test('CLI providers still get json_object, not a schema', async (t) => {
     config: { authoring: { provider: 'claude-code', maxAttempts: 1, maxCallsPerCandidate: 6 } },
     chatCompletion, runGates: async () => ({ overallPass: true, rows: [] }), pushCandidateBranch: noopPush, sessions: [],
   });
-  assert.deepEqual(seen, { type: 'json_object' });
+  assert.equal(seen.type, 'json_schema', 'no provider-specific branch; the CLI providers ignore the schema themselves');
+  assert.ok(seen.schema);
 });
 
 test('repo access is unsupported under api, with a reason; the CLI providers keep it', () => {

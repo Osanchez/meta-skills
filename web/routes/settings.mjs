@@ -42,6 +42,8 @@ async function payload(supervisor, { fresh = false } = {}) {
     libraryRoot: describeLibraryRoot(),
     // Each harness's monthly budget and this month's spend against it, in that harness's unit.
     budgets: summarizeUsage({ period: 'month' }).budgets,
+    // The combined dollar cap across the API and Claude Code (budgets.totalMonthlyUsd); shown read-only.
+    budgetTotalMonthlyUsd: Number(config.budgets?.totalMonthlyUsd) || 0,
     // Evaluation uses the SAME harness selection as authoring — one Harness/Model/Effort card.
     evaluation: { harness: evaluationHarness(config), inheritsAuthoring: true },
     // What the authoring model can READ. Resolved live, so a repo that has been moved shows up as

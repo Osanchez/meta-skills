@@ -105,6 +105,9 @@ test('describeSettings reports every settable field with its help text', (t) => 
       'delivery.openPrOnApprove',
       // A commit/PR title prefix: text only, validated as a ticket-key shape.
       'delivery.ticketPrefix',
+      // Writable over HTTP deliberately: the model the Tier-3 agent runs on. It is a spend and quality
+      // choice for runs a person already confirms, and an explicit BENCH_MODEL in the environment wins.
+      'evaluation.agentModel',
       // Writable over HTTP deliberately: which model judges open-ended output. Worst case of abuse is a
       // weaker or costlier judge on a run a person already confirmed; a same-family judge is refused
       // in code, and a new model starts UNCALIBRATED, so its verdicts are not evidence until checked.

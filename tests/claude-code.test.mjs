@@ -166,3 +166,12 @@ test('chatCompletion passes repoDirs through as --add-dir and drops Read from th
   assert.ok(dis.includes('Bash'), 'Bash still refused');
   assert.ok(!dis.includes('Read'), 'Read allowed for repo access');
 });
+
+test('a json_schema request takes the same JSON path as json_object', async (t) => {
+  const { bin, argv } = stubCli(t, { ...OK, result: 'Sure:\n```json\n{"skillName":"x"}\n```' });
+  const res = await chatCompletion(
+    { messages: [{ role: 'user', content: 'hi' }], responseFormat: { type: 'json_schema', schema: { type: 'object' } } },
+    { config: {}, binary: bin });
+  assert.equal(res.choices[0].message.content, '{"skillName":"x"}', 'fenced output is extracted to the bare object');
+  assert.ok(argv().join('\n').includes('Respond with a single JSON object'), 'the JSON instruction is in the prompt');
+});
