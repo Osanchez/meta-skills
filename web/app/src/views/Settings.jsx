@@ -238,7 +238,11 @@ function BudgetsCard({ usage, settings, reload }) {
   const current = rows.filter((b) => !b.legacy);
   const legacy = rows.filter((b) => b.legacy && (b.limit > 0 || b.spent > 0));
   const cap = Number(usage?.budgetTotalMonthlyUsd ?? settings?.budgetTotalMonthlyUsd) || 0;
-  const spentUsd = rows.filter((b) => b.unit === 'usd').reduce((s, b) => s + (Number(b.spent) || 0), 0);
+  // The server's combined month-to-date (providers, legacy Claude Code and Tier-3 trials). Fall back to
+  // the per-provider rows only for a payload that predates it.
+  const mtd = usage?.monthToDate ?? null;
+  const spentUsd = mtd ? Number(mtd.usd) || 0 : rows.filter((b) => b.unit === 'usd').reduce((s, b) => s + (Number(b.spent) || 0), 0);
+  const unpriced = Number(mtd?.unpricedTrials) || 0;
   if (!rows.length) return null;
   return (
     <Card>
@@ -257,6 +261,7 @@ function BudgetsCard({ usage, settings, reload }) {
         <p className="mt-1.5 text-[11px] text-muted">
           {cap > 0 ? `budgets.totalMonthlyUsd = $${cap}, set in the config file.` : 'No combined cap is set (budgets.totalMonthlyUsd, set in the config file).'}{' '}
           It counts every provider's dollars, any legacy Claude Code spend, and Tier-3 trials. A call with no known price adds nothing, but is never treated as free.
+          {unpriced > 0 ? <span className="text-warn" data-testid="unpriced-trials"> {unpriced} Tier-3 trial{unpriced === 1 ? '' : 's'} this month had no known price, so the real spend is higher than shown.</span> : null}
         </p>
       </div>
       {legacy.length ? (

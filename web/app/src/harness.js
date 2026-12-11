@@ -14,7 +14,10 @@
  */
 export const UNKNOWN_HARNESS = 'unknown-harness';
 
-/** Stored ids from before the registry. Labels match registry.mjs describeRunner. */
+/**
+ * Offline fallback ONLY: the legacy entries come from GET /api/providers (`legacy`, built from the
+ * registry LEGACY table). This minimal copy is used until that loads, or if it fails.
+ */
 export const LEGACY_RUNNERS = {
   'claude-code': { label: 'Claude Code (legacy)', family: 'anthropic', logo: '/img/claude.svg', bills: 'dollars', how: 'An older run, made with the Claude Code CLI. Shown for history only; it is never the headline.' },
   'kiro-cli': { label: 'Kiro (legacy)', family: null, logo: '/img/kiro.svg', bills: 'credits', how: 'An older run, made with the Kiro CLI. Shown for history only; it is never the headline.' },
@@ -68,10 +71,18 @@ export function harnessMeta(idOrKey, modelArg = null) {
       legacy: false, unknown: false, model, loopVersion, text: [label, ...tail].join(' · '),
     };
   }
-  if (id && Object.hasOwn(LEGACY_RUNNERS, id)) {
-    const l = LEGACY_RUNNERS[id];
+  const served = registry?.legacy?.find((x) => x.id === id && x.legacy);
+  const fallback = id && Object.hasOwn(LEGACY_RUNNERS, id) ? LEGACY_RUNNERS[id] : null;
+  if (served || fallback) {
+    const l = served
+      ? {
+          label: served.label, short: served.short, family: served.family ?? null, bills: served.billing === 'usd' ? 'dollars' : (served.billing ?? null),
+          logo: served.family ? (FAMILY_LOGO[served.family] ?? (id === 'kiro-cli' ? '/img/kiro.svg' : null)) : (id === 'kiro-cli' ? '/img/kiro.svg' : null),
+          how: LEGACY_RUNNERS[id]?.how ?? `An older run, made with ${served.short}. Shown for history only; it is never the headline.`,
+        }
+      : { ...fallback, short: fallback.label.replace(' (legacy)', '') };
     return {
-      id, label: l.label, short: l.label.replace(' (legacy)', ''), family: l.family, logo: l.logo, bills: l.bills, how: l.how,
+      id, label: l.label, short: l.short, family: l.family, logo: l.logo, bills: l.bills, how: l.how,
       legacy: true, unknown: false, model, loopVersion: null, text: [l.label, ...(model ? [model] : [])].join(' · '),
     };
   }

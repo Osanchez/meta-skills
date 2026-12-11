@@ -24,6 +24,20 @@ const billedIn = (harness) => (describeRunner(harness).billing === 'credits' ? '
 const KINDS = new Set(['lift', 'regression', 'contract']);
 
 /**
+ * The provider a NEW run is stamped with: an explicit body value, else the agent job's provider.
+ * `--harness` names a registry provider id. Legacy ids (claude-code, kiro-cli) and the old alias
+ * 'api' are readable in results but refused here, so nothing new is ever stamped with one.
+ */
+function runHarness(body) {
+  const harness = body?.harness ?? evaluationHarness() ?? DEFAULT_HARNESS;
+  if (!HARNESSES.includes(harness)) {
+    const legacy = describeRunner(harness).legacy || harness === 'api';
+    throw new HttpError(400, `${legacy ? 'legacy harness' : 'unknown harness'} "${harness}". Expected one of: ${HARNESSES.join(', ')}`);
+  }
+  return harness;
+}
+
+/**
  * Whether the agent job's model has a known price, for the confirm dialog. `unpriced` means no
  * rates and a provider that reports no cost: the spend is unknown, never $0, and the run is refused
  * unless the caller confirms it (body.confirmUnpriced -> the runner's --confirm-unpriced).
@@ -93,8 +107,7 @@ export function registerTier3Routes(router, { sseHub }) {
   router.post('/api/routing/run', async (req, res) => {
     const body = await readJsonBody(req);
     const runs = Math.max(1, Math.min(10, Number(body?.runs) || 1));
-    const harness = body?.harness ?? evaluationHarness() ?? DEFAULT_HARNESS;
-    if (!HARNESSES.includes(harness)) throw new HttpError(400, `unknown harness "${harness}"`);
+    const harness = runHarness(body);
     const library = librarySkills();
     const skills = Array.isArray(body?.skills) && body.skills.length ? body.skills : library;
     const unknown = skills.filter((s) => !library.includes(s));
@@ -134,10 +147,7 @@ export function registerTier3Routes(router, { sseHub }) {
     // The UI sends no harness — Settings is the single place it is chosen, so a per-run selector
     // cannot quietly produce two harnesses' numbers side by side. An explicit body value still
     // wins for API callers; absent that, the configured evaluation harness, then the default.
-    const harness = body?.harness ?? evaluationHarness() ?? DEFAULT_HARNESS;
-    if (!HARNESSES.includes(harness)) {
-      throw new HttpError(400, `unknown harness "${harness}". Expected one of: ${HARNESSES.join(', ')}`);
-    }
+    const harness = runHarness(body);
     let contractPlan = null;
     if (kind === 'contract') {
       const { contract, errors } = discoverContract(join(SKILLS_DIR, name));

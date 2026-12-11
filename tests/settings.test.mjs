@@ -36,11 +36,11 @@ test('patchConfigOverride persists a change and the very next getConfig() sees i
 test('patchConfigOverride merges instead of clobbering other overrides', (t) => {
   isolateConfig(t);
   patchConfigOverride({ 'authoring.monthlyTokenBudget': 999 });
-  patchConfigOverride({ 'authoring.provider': 'kiro-cli' });
+  patchConfigOverride({ 'authoring.provider': 'gemini' });
 
   const written = JSON.parse(readFileSync(CONFIG_OVERRIDE_PATH, 'utf8'));
   assert.equal(written.authoring.monthlyTokenBudget, 999, 'the earlier key survived the second write');
-  assert.equal(written.authoring.provider, 'kiro-cli');
+  assert.equal(written.authoring.provider, 'gemini');
 });
 
 test('only whitelisted keys are writable', (t) => {
@@ -55,14 +55,18 @@ test('types and enum values are validated', (t) => {
   isolateConfig(t);
   assert.throws(() => patchConfigOverride({ 'authoring.monthlyTokenBudget': 'lots' }), ConfigWriteError);
   assert.throws(() => patchConfigOverride({ 'authoring.provider': 'sideways' }), ConfigWriteError);
-  assert.throws(() => patchConfigOverride({ 'authoring.provider': 'http-gateway' }), ConfigWriteError, 'only the two CLI harnesses exist');
+  assert.throws(() => patchConfigOverride({ 'authoring.provider': 'http-gateway' }), ConfigWriteError, 'not a registry provider');
+  for (const legacy of ['claude-code', 'kiro-cli', 'api']) {
+    assert.throws(() => patchConfigOverride({ 'authoring.provider': legacy }), ConfigWriteError, `${legacy} is readable, not settable`);
+    assert.throws(() => patchConfigOverride({ 'evaluation.judge.provider': legacy }), ConfigWriteError, `${legacy} is not a settable judge`);
+  }
   assert.throws(() => patchConfigOverride({}), ConfigWriteError);
 });
 
 test('a multi-key patch is all-or-nothing', (t) => {
   isolateConfig(t);
   assert.throws(
-    () => patchConfigOverride({ 'authoring.provider': 'kiro-cli', 'authoring.token': 'leak' }),
+    () => patchConfigOverride({ 'authoring.provider': 'gemini', 'authoring.token': 'leak' }),
     ConfigWriteError,
   );
   assert.equal(existsSync(CONFIG_OVERRIDE_PATH), false, 'the valid key must not be written either');
@@ -159,7 +163,8 @@ test('GET /api/settings reports capture install state and the registry providers
   assert.equal('authoring.enabled' in data.settings, false, 'the authoring switch is gone');
   assert.equal('scheduler.enabled' in data.settings, false, 'the scheduler switch is gone');
   assert.equal('delivery.prMode' in data.settings, false, 'delivery mode is gone');
-  assert.deepEqual(data.provider.options, ['api', 'claude-code', 'kiro-cli']);
+  assert.deepEqual(data.provider.options, ['anthropic', 'gemini', 'openrouter'], 'only registry ids are settable');
+  assert.equal(data.provider.current, 'anthropic');
   assert.deepEqual(data.harnesses.map((h) => h.id), ['anthropic', 'gemini', 'openrouter']);
   const api = data.harnesses.find((h) => h.id === 'anthropic');
   assert.equal(typeof api.available, 'boolean', 'availability is whether the key is set');
@@ -192,6 +197,45 @@ test('PATCH rejects a non-whitelisted key with 400, not a 500', async (t) => {
       method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
     assert.equal(res.status, 400, `${JSON.stringify(body)} must be a 400`);
+  }
+});
+
+test('provider.current is the canonical registry id even when a legacy value is stored', async (t) => {
+  isolateConfig(t);
+  const { server, base } = await startApp(null);
+  t.after(() => server.close());
+  for (const stored of ['api', 'claude-code', 'kiro-cli']) {
+    writeFileSync(CONFIG_OVERRIDE_PATH, JSON.stringify({ authoring: { provider: stored } }));
+    resetConfigCache();
+    const data = await (await fetch(`${base}/api/settings`)).json();
+    assert.ok(data.harnesses.some((h) => h.id === data.provider.current), `${stored} resolves to a listed harness, got ${data.provider.current}`);
+    assert.ok(data.provider.options.includes(data.provider.current));
+  }
+});
+
+test('GET /api/providers carries the legacy labels, and /api/usage the combined month-to-date', async (t) => {
+  isolateConfig(t);
+  const { server, base } = await startApp(null);
+  t.after(() => server.close());
+  const reg = await (await fetch(`${base}/api/providers`)).json();
+  const by = Object.fromEntries(reg.legacy.map((l) => [l.id, l]));
+  assert.equal(by['claude-code'].label, 'Claude Code (legacy)');
+  assert.equal(by['kiro-cli'].label, 'Kiro (legacy)');
+  assert.equal(by['kiro-cli'].billing, 'credits');
+  assert.equal(by['unknown-harness'].unknown, true);
+  assert.equal(reg.providers.some((p) => p.id === 'claude-code'), false, 'legacy ids are never selectable providers');
+  const usage = await (await fetch(`${base}/api/usage`)).json();
+  assert.equal(typeof usage.budgetTotalMonthlyUsd, 'number');
+  for (const k of ['usd', 'credits', 'pricedTrials', 'unpricedTrials']) assert.equal(typeof usage.monthToDate[k], 'number', k);
+});
+
+test('a new Tier-3 run refuses legacy and unknown harness ids', async (t) => {
+  isolateConfig(t);
+  const { server, base } = await startApp(null);
+  t.after(() => server.close());
+  for (const harness of ['claude-code', 'kiro-cli', 'api', 'nope']) {
+    const r = await fetch(`${base}/api/routing/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harness }) });
+    assert.equal(r.status, 400, harness);
   }
 });
 

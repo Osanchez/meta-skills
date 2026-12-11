@@ -343,7 +343,7 @@ async function main() {
   // A SESSION IN WHICH THE AGENT NEVER LAUNCHED IS NOT A SUCCESS. This used to be an
   // unconditional `status: 'success'` — it only ever said `failed` if something THREW, and an
   // agent that fails to spawn does not throw, it returns a failure string. So a run where all six
-  // trials died on `spawnSync claude ENOENT` finished in 13 seconds, logged success, and surfaced
+  // trials died on a spawn ENOENT from the CLI agent the project used before finished in 13 seconds, logged success, and surfaced
   // as a green "done" with no cost. Absence of a result must never read as success.
   if (notStarted.length) {
     const error = `the agent never launched for ${notStarted.length} of ${runs * CONDITIONS.length} `

@@ -12,7 +12,7 @@ Type=simple
 # %h is your home folder. The paths below assume this checkout is at ~/meta-skills; edit the three
 # lines if it lives elsewhere.
 WorkingDirectory=%h/meta-skills
-# bin/serve.sh finds node and the claude CLI, which systemd's minimal PATH usually cannot.
+# bin/serve.sh finds node, which systemd's minimal PATH usually cannot.
 ExecStart=%h/meta-skills/bin/serve.sh
 
 # Optional: the server starts with authoring and delivery disabled without it.

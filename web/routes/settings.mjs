@@ -32,7 +32,8 @@ async function payload(supervisor) {
     settings: describeSettings(config),
     capture: { installed: captureStatus().enabled },
     provider: {
-      current: config.authoring.provider ?? 'api',
+      // The canonical registry id of the author job, never a stored legacy value like 'api'.
+      current: resolveJob('author', config).provider,
       options: SETTABLE_SETTINGS['authoring.provider'].values,
     },
     harnesses: describeHarnesses(config),
