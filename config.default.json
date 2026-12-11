@@ -49,6 +49,7 @@
     },
     "preAuthor": {
       "minSupport": 2,
+      "requireDistinctDays": false,
       "minDistinctDays": 2,
       "minPromptCohesion": 0.1,
       "minPromptOverlap": 0.3,

@@ -198,7 +198,7 @@ procedure in the cluster worth paying to write up:
 | Check | Refuses |
 |---|---|
 | `support` | fewer than 2 distinct sessions — one occurrence is an anecdote |
-| `distinct-days` | one calendar day. **Graded**: blocking from 3 sessions upward, a warning below. Unconditional, it refused exactly one live cluster — the PR review, the most transferable thing in the corpus |
+| `distinct-days` | one calendar day. **Off by default** (`clustering.preAuthor.requireDistinctDays`); when on, **graded**: blocking from 3 sessions upward, a warning below. Unconditional, it refused exactly one live cluster — the PR review, the most transferable thing in the corpus |
 | `eligibility` | a member that fails the intent gate |
 | `not-plumbing` | nobody closes a loop: no change→prove, no external system driven, no error recovered |
 | `not-a-blob` | member prompts share nothing and no ticket key. Measured **both** ways — Jaccard (bar 0.10) *and* the overlap coefficient (bar 0.30), because Jaccard punishes length asymmetry and a 66-term handoff next to `lets review PROJ-10001` scored 0.0149 against an overlap of 0.500 |

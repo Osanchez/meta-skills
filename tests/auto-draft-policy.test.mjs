@@ -125,9 +125,10 @@ test('two sessions is enough for a human to be offered the button, not for the u
  */
 test('three sessions in one day is blocked here, though the shared gate only warns', () => {
   const sameDay = threeGood().map((m) => ({ ...m, day: '2026-08-21' }));
-  const r = run(cluster(sameDay));
+  const r = run(cluster(sameDay), { policy: { requireDistinctDays: true } });
   assert.equal(r.ok, false);
   assert.ok(r.reasonIds.includes('distinct-days'));
+  assert.ok(!run(cluster(sameDay)).reasonIds.includes('distinct-days'), 'off by default');
   assert.equal(AUTO_DRAFT_MIN_DAYS, 2);
 });
 
@@ -270,7 +271,7 @@ test('all failing reasons are returned together', () => {
     changed: false,
     verified: false,
   })];
-  const r = run(cluster(bad));
+  const r = run(cluster(bad), { policy: { requireDistinctDays: true } });
   assert.equal(r.ok, false);
   for (const id of ['support', 'distinct-days', 'identity', 'repo-allowlist', 'substance']) {
     assert.ok(r.reasonIds.includes(id), `expected ${id} in ${r.reasonIds.join(', ')}`);

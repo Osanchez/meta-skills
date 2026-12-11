@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CONFIG_OVERRIDE_PATH } from '../lib/paths.mjs';
+import { CONFIG_OVERRIDE_PATH, AUDIT_LOG_PATH } from '../lib/paths.mjs';
 import {
   describeSettings, patchConfigOverride, ConfigWriteError, getConfig, resetConfigCache,
 } from '../lib/config.mjs';
@@ -93,6 +93,7 @@ test('describeSettings reports every settable field with its help text', (t) => 
       // Settings page to compare strategies on the same corpus. Worst case of abuse is a wrong
       // cohesion verdict on a draft a human still reviews — no spend, nothing live.
       'clustering.preAuthor.blobStrategy',
+      'clustering.preAuthor.requireDistinctDays',
       // Same reasoning, and the same worst case: the coverage floor changes how thin-evidence
       // pairs SCORE, so a bad value makes clustering noisier or emptier. It cannot spend money and
       // cannot promote anything — every draft still goes through a human. It is writable precisely
@@ -228,4 +229,30 @@ test('cost is computed from the shipped rates for a known token count', () => {
   const u = summarizeUsage({ now: '2026-08-19T12:00:00.000Z', path, config: getConfig() });
   assert.equal(u.estimatedCostUsd, 18);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('PATCH /api/secrets sets the API key live; neither response nor audit record carries the value', async (t) => {
+  isolateConfig(t);
+  const prior = process.env.ANTHROPIC_API_KEY;
+  t.after(() => { if (prior === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prior; });
+  const { server, base } = await startApp(null);
+  t.after(() => server.close());
+  const fake = 'sk-ant-api03-TESTONLY0000';
+  const patch = (body) => fetch(`${base}/api/secrets`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  const res = await patch({ ANTHROPIC_API_KEY: fake });
+  const text = await res.text();
+  assert.equal(res.status, 200);
+  assert.equal(text.includes(fake), false, 'response carries no value');
+  assert.equal(JSON.parse(text).secrets.ANTHROPIC_API_KEY.last4, '0000');
+  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.apiKeySet, true);
+  assert.equal(existsSync(AUDIT_LOG_PATH) && readFileSync(AUDIT_LOG_PATH, 'utf8').includes(fake), false, 'audit record carries no value');
+  assert.match(readFileSync(AUDIT_LOG_PATH, 'utf8'), /secrets-changed/);
+
+  const bad = await patch({ ANTHROPIC_API_KEY: 'sk-ant-oat01-TESTONLY1111' });
+  assert.equal(bad.status, 400);
+  assert.equal((await bad.text()).includes('TESTONLY1111'), false);
+
+  await patch({ ANTHROPIC_API_KEY: null });
+  assert.equal((await (await fetch(`${base}/api/health`)).json()).authoring.apiKeySet, false, 'health is not stale after a clear');
 });

@@ -778,6 +778,9 @@ test('POST /api/clusters/motifs/author refuses a blocked cluster, and takes an o
   // across 62 live clusters the unconditional form refused exactly one cluster, and that cluster was
   // the PR review, the most transferable thing in the corpus. Several sessions crammed into one day
   // is still the strongest blob signal there is, and that is what this pins.
+  // The distinct-days gate is off by default; this test pins its blocking form, so turn it on and put it back.
+  const { patchConfigOverride } = await import('../lib/config.mjs');
+  patchConfigOverride({ 'clustering.preAuthor.requireDistinctDays': true });
   const ids = [`route-motif-a-${randomHex(4)}`, `route-motif-b-${randomHex(4)}`, `route-motif-c-${randomHex(4)}`];
   await saveSession(motifSession(ids[0], {
     day: daysAgo(3), prompt: 'add a scheduler interval floor to the invoice job', dir: '/w/app/invoices', sink: 'pytest tests/',
@@ -789,6 +792,7 @@ test('POST /api/clusters/motifs/author refuses a blocked cluster, and takes an o
     day: daysAgo(3), prompt: 'add a scheduler interval floor to the invoice job form', dir: '/w/app/invoices', sink: 'pytest tests/',
   }));
   t.after(async () => {
+    patchConfigOverride({ 'clustering.preAuthor.requireDistinctDays': false });
     server.close();
     for (const id of ids) await deleteSession(id);
   });

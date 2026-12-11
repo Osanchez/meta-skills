@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   preAuthorGates, preAuthorPolicy, preAuthorExemption, requirePreAuthorClearance,
   PreAuthorGateError, overrideRecord, proxyDescription, sessionClusterView,
-  MIN_SUPPORT, MIN_DISTINCT_DAYS, MIN_PROMPT_COHESION, MIN_PROMPT_OVERLAP, HARD_BLOCK_DAYS_AT_SUPPORT,
+  MIN_SUPPORT, MIN_DISTINCT_DAYS, REQUIRE_DISTINCT_DAYS, MIN_PROMPT_COHESION, MIN_PROMPT_OVERLAP, HARD_BLOCK_DAYS_AT_SUPPORT,
 } from '../lib/pre-author-gates.mjs';
 import { DEFAULTS as REJECTION_DEFAULTS } from '../lib/rejections.mjs';
 
@@ -117,7 +117,7 @@ test('three sessions in one afternoon block on distinct-days even though support
     member('s-a', { day: '2026-08-21' }),
     member('s-b', { day: '2026-08-21' }),
     member('s-c', { day: '2026-08-21' }),
-  ]));
+  ]), { requireDistinctDays: true });
   assert.equal(r.support, 3);
   assert.equal(r.daySupport, 1);
   assert.equal(checkFor(r, 'support').pass, true, 'support is not the thing that failed');
@@ -126,11 +126,27 @@ test('three sessions in one afternoon block on distinct-days even though support
   assert.equal(HARD_BLOCK_DAYS_AT_SUPPORT, 3, 'and against the support at which the day rule blocks');
 });
 
+test('with the default config a same-day cluster passes the distinct-days gate', () => {
+  const same = cluster([
+    member('s-a', { day: '2026-08-21' }),
+    member('s-b', { day: '2026-08-21' }),
+    member('s-c', { day: '2026-08-21' }),
+  ]);
+  const r = gates(same);
+  assert.equal(r.daySupport, 1);
+  assert.ok(!ids(r).includes('distinct-days'), 'the check is not run when the setting is off');
+  assert.ok(!r.blocking.some((c) => c.id === 'distinct-days'));
+  assert.ok(!r.warnings.some((c) => c.id === 'distinct-days'));
+  assert.equal(preAuthorPolicy(null).requireDistinctDays, false);
+  assert.equal(REQUIRE_DISTINCT_DAYS, false);
+  assert.equal(gates(same, { requireDistinctDays: true }).blocking.some((c) => c.id === 'distinct-days'), true);
+});
+
 test('TWO sessions in one afternoon warn rather than block — the rule that was costing the PR review', () => {
   const r = gates(cluster([
     member('s-a', { day: '2026-08-21' }),
     member('s-b', { day: '2026-08-21' }),
-  ]));
+  ]), { requireDistinctDays: true });
   assert.equal(r.daySupport, 1);
   assert.equal(checkFor(r, 'distinct-days').severity, 'warn');
   assert.ok(!r.blocking.some((c) => c.id === 'distinct-days'), 'a two-session pair is not blocked on days');
@@ -390,6 +406,7 @@ test('preferred-support is silent once support reaches it', () => {
 test('preAuthorPolicy reads the thresholds from config and falls back per-field', () => {
   assert.deepEqual(preAuthorPolicy(null), {
     minSupport: MIN_SUPPORT,
+    requireDistinctDays: false,
     minDistinctDays: MIN_DISTINCT_DAYS,
     minPromptCohesion: MIN_PROMPT_COHESION,
     minPromptOverlap: MIN_PROMPT_OVERLAP,
