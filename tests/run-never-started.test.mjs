@@ -7,8 +7,7 @@
  * `~/.local/bin`, so all six trials died on `spawnSync claude ENOENT` before an agent ever started.
  *
  * Four separate defects had to line up, and every one of them is the same shape — a silent no-op
- * producing a confident, plausible, wrong result, which is the bug class .claude/rules/metaskills.md
- * already names as this system's recurring failure:
+ * producing a confident, plausible, wrong result, which is this system's recurring failure class:
  *
  *   1. `agentRan: !skipAgent` recorded INTENT, not fact, so six never-started trials counted as
  *      measurements — and `skill-eval-log` sums cost over `agentRan !== false`, so they became

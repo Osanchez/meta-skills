@@ -1642,8 +1642,8 @@ const QUEUE_ENTRY_TONE = {
  *
  * `asks` is the question. `how` is the mechanism, in the order it happens. `reads` is what the
  * number that comes back means. `needs` is the precondition, stated before the button rather than
- * discovered after paying. The rules these encode are in .claude/rules/metaskills.md: "Lift and
- * regression are different experiments … never let one stand in for the other."
+ * discovered after paying. The rule these encode: lift and
+ * regression are different experiments, and neither may stand in for the other.
  */
 const TIER3_KINDS = {
   lift: {

@@ -230,7 +230,7 @@ test('an entry submitted while the loop is draining joins the same batch', async
 
 /**
  * Lift and regression are different experiments and neither substitutes for the other
- * (.claude/rules/metaskills.md). The entry kind was hardcoded `lift` while queueing was opt-in and
+ * (one never stands in for the other). The entry kind was hardcoded `lift` while queueing was opt-in and
  * lift-only; both land here now, so the dedupe key has to carry the kind or a queued lift run would
  * silently suppress a regression run.
  */
