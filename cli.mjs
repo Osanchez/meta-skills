@@ -80,15 +80,23 @@ async function cmdStatus() {
   console.log(`authoring harness: ${config.authoring?.provider ?? 'claude-code'}`);
 }
 
-async function cmdCaptureInstall() {
+function settingsFlag(argv) {
+  const i = argv.indexOf('--settings');
+  if (i === -1) return undefined;
+  const v = argv[i + 1];
+  if (!v || v.startsWith('--')) { console.error('--settings needs a file path'); process.exit(2); }
+  return v;
+}
+
+async function cmdCaptureInstall(argv = []) {
   const { install } = await import('./hooks/install-hooks.mjs');
-  const result = install();
+  const result = install({ settingsPath: settingsFlag(argv) });
   console.log(`installed hooks into ${result.settingsPath}: ${result.installed.join(', ')}`);
 }
 
-async function cmdCaptureUninstall() {
+async function cmdCaptureUninstall(argv = []) {
   const { uninstall } = await import('./hooks/install-hooks.mjs');
-  const result = uninstall();
+  const result = uninstall({ settingsPath: settingsFlag(argv) });
   console.log(`removed hook events from ${result.settingsPath}: ${result.removed.join(', ') || '(none installed)'}`);
 }
 

@@ -10,7 +10,7 @@
 import { readJson, writeJsonAtomic, removeFile } from '../lib/store.mjs';
 import { getConfig } from '../lib/config.mjs';
 import { METASKILLS_ROOT, STATE_DIR } from '../lib/paths.mjs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
 const USER_SETTINGS_PATH = join(homedir(), '.claude', 'settings.json');
@@ -25,8 +25,15 @@ function isOurGroup(group) {
   return (group.hooks || []).every((h) => typeof h.command === 'string' && h.command.includes(OUR_MARKER));
 }
 
+/** Quote for both POSIX shells and cmd.exe: double quotes, so paths with spaces survive. */
+function quoteArg(p) {
+  return `"${String(p).replace(/"/g, '\\"')}"`;
+}
+
+// The absolute node that ran the installer, not whatever `node` resolves to at hook time.
+// isOurGroup matches on the script path only, so older entries that start with bare `node` match too.
 function buildGroup(scriptPath, { matcher, timeout } = {}) {
-  const group = { hooks: [{ type: 'command', command: `node ${scriptPath}`, timeout }] };
+  const group = { hooks: [{ type: 'command', command: `${quoteArg(process.execPath)} ${quoteArg(scriptPath)}`, timeout }] };
   if (matcher) group.matcher = matcher;
   return group;
 }
@@ -39,26 +46,28 @@ function upsertEvent(settings, event, newGroup) {
   settings.hooks[event] = [...existing.filter((g) => !isOurGroup(g)), newGroup];
 }
 
-export function install() {
-  // An explicit install is also an explicit opt back IN.
-  removeFile(OPT_OUT_PATH);
+export function install({ settingsPath } = {}) {
+  const target = settingsPath ? resolve(settingsPath) : USER_SETTINGS_PATH;
+  // An explicit install is also an explicit opt back IN (global target only).
+  if (!settingsPath) removeFile(OPT_OUT_PATH);
   const config = getConfig();
   const timeout = config.capture.hookTimeoutSeconds;
 
-  const settings = readJson(USER_SETTINGS_PATH, {});
+  const settings = readJson(target, {});
   upsertEvent(settings, 'PostToolUse', buildGroup(CAPTURE_STEP_SCRIPT, { matcher: config.capture.matcher, timeout }));
   // No matcher — UserPromptSubmit is not a tool event; it fires on every prompt the user submits.
   upsertEvent(settings, 'UserPromptSubmit', buildGroup(CAPTURE_PROMPT_SCRIPT, { timeout }));
   upsertEvent(settings, 'Stop', buildGroup(CAPTURE_SEAL_SCRIPT, { timeout }));
   upsertEvent(settings, 'SessionEnd', buildGroup(CAPTURE_SEAL_SCRIPT, { timeout }));
 
-  writeJsonAtomic(USER_SETTINGS_PATH, settings);
-  return { settingsPath: USER_SETTINGS_PATH, installed: ['PostToolUse', 'UserPromptSubmit', 'Stop', 'SessionEnd'] };
+  writeJsonAtomic(target, settings);
+  return { settingsPath: target, installed: ['PostToolUse', 'UserPromptSubmit', 'Stop', 'SessionEnd'] };
 }
 
-export function uninstall() {
-  const settings = readJson(USER_SETTINGS_PATH, {});
-  if (!settings.hooks) return { settingsPath: USER_SETTINGS_PATH, removed: [] };
+export function uninstall({ settingsPath } = {}) {
+  const target = settingsPath ? resolve(settingsPath) : USER_SETTINGS_PATH;
+  const settings = readJson(target, {});
+  if (!settings.hooks) return { settingsPath: target, removed: [] };
   const removed = [];
   for (const event of Object.keys(settings.hooks)) {
     const before = settings.hooks[event].length;
@@ -67,11 +76,12 @@ export function uninstall() {
     if (settings.hooks[event].length === 0) delete settings.hooks[event];
   }
   if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
-  writeJsonAtomic(USER_SETTINGS_PATH, settings);
+  writeJsonAtomic(target, settings);
   // Remember the choice. Without this, starting the service would immediately reinstall the hooks
   // the user just removed — an opt-out that a restart silently reverses is not an opt-out.
-  writeJsonAtomic(OPT_OUT_PATH, { at: new Date().toISOString() });
-  return { settingsPath: USER_SETTINGS_PATH, removed };
+  // A custom --settings target is a separate file; it does not record the global opt-out.
+  if (!settingsPath) writeJsonAtomic(OPT_OUT_PATH, { at: new Date().toISOString() });
+  return { settingsPath: target, removed };
 }
 
 /**
