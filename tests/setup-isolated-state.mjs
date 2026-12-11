@@ -72,6 +72,15 @@ process.env.METASKILLS_WORKSPACE_ROOT = home;
 // Commits made by the approve-path tests need an identity, which the real ~/.gitconfig used to supply.
 writeFileSync(join(home, '.gitconfig'), '[user]\n\tname = Test Author\n\temail = test@example.test\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n');
 
+// No-network guard. No test may ever reach the real Anthropic API: a developer's shell often has a
+// real key exported, and a test that forgot to stub the client would spend money. Remove every
+// credential the SDK or CLI could pick up, and point the base URL at a closed port (discard
+// service, port 9) so any call that slips through fails fast with a connection error.
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.ANTHROPIC_AUTH_TOKEN;
+delete process.env.ANTHROPIC_PROFILE;
+process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
+
 // Best-effort teardown. A killed process (SIGKILL, a crashed runner) leaves the directory behind in
 // the OS temp dir, which is the right place for it to be reaped.
 const cleanup = () => {
