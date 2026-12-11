@@ -12,10 +12,10 @@ and measures each skill against runs without it. A person approves every skill b
 **capture → cluster → author → gate → review → approve → measure.**
 
 - **Capture.** Claude Code hooks record each session's tool calls (redacted for secrets and PII).
-  Kiro sessions can be imported.
+  Kiro sessions can be imported. These are input sources only; meta-skills does not run either CLI.
 - **Cluster.** Sessions are cut into procedure windows, and windows that recur across sessions are
   grouped.
-- **Author.** A model drafts a skill for a cluster, through the Anthropic API by default.
+- **Author.** A model drafts a skill for a cluster, through the Anthropic API by default (or Gemini or OpenRouter).
 - **Gate.** Schema, references, forbidden strings, tests, contract and structure checks run on the
   draft.
 - **Review.** You read the draft, its gate results and its diff, then approve or reject it.
@@ -46,6 +46,12 @@ Three questions, each answered by a Tier-3 run that starts real agents on real t
 | **Regression** | Does it hurt unrelated work? | Run control tasks owned by no skill with the skill installed, and compare against without. |
 | **Routing** | With the whole library installed, does the agent pick the right skill? | Run prompts against the full library and check which skill was used. |
 
+Skill tests run meta-skills' own agent loop (`bench/agent`) against the provider and model you
+choose for the `agent` job. The agent gets seven tools (Bash, Read, Glob, Grep, Write, Edit, Skill)
+and turn, token, time and output budgets. The tools and the prompt are the same for every provider.
+Results are grouped by provider, model and loop version and are never pooled across them. Old
+results made with Claude Code or Kiro show as "(legacy)".
+
 Deterministic checks come first: file contents, command exit codes, test results. A model judge
 grades only the open-ended output that a script cannot check. The judge may come from the same
 model family as the agent it grades. Every result records that (`familyCheck` is `same`,
@@ -60,10 +66,13 @@ model family as the agent it grades. Every result records that (`familyCheck` is
   session. This is a safeguard, not a guarantee: review what you capture
   (`npm run ms:redact:check`). See [secret detection](docs/secret-detection.md).
 - **Egress guard.** A second, independent check runs on every prompt before it reaches a model.
-- **Tool-less authoring.** Under the API provider the authoring model gets no tools. It sees the
-  prompt and returns a draft.
-- **Per-run HOME.** <!-- VERIFY: confirm Tier-3 runs use a per-run HOME in the shipped code --> Tier-3 agent runs get their own HOME, so they do not read your
-  real configuration.
+- **Tool-less authoring.** The authoring model gets no tools. It sees the prompt and returns a
+  draft.
+- **Per-run HOME and a filtered environment.** Tier-3 agent runs get their own HOME, so they do not
+  read your real configuration. Commands the agent runs get an allowlisted environment with every
+  `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `METASKILLS_*` variable removed. This does not stop a
+  command from reading files in the checkout, including `.env`; see
+  [the sandbox](docs/configuration.md#tier-3-sandbox).
 - **Human approval.** Nothing is committed to the library, pushed or opened as a PR until a person
   approves it.
 - **Off by default.** The cluster, author, gate and evaluation jobs ship disabled, auto-draft is
@@ -71,7 +80,7 @@ model family as the agent it grades. Every result records that (`familyCheck` is
 
 ## Quick start
 
-Docker on Linux or WSL2 (podman works too; the engine is detected):
+Docker on Linux or WSL2 (a podman path exists but is untested):
 
 ```bash
 npm run setup                  # deps, UI build, an empty skill library at ./library, .env
@@ -103,28 +112,38 @@ More detail: [docs/setup.md](docs/setup.md).
 
 ## Model access
 
-Authoring, chat, summaries and the judge use the Anthropic API by default.
+Three providers: the Anthropic API, the Gemini API and OpenRouter. Anthropic is the default for
+every job.
 
-- Set `ANTHROPIC_API_KEY` either in `.env` or on the Settings page (write-only: it is saved to `.env`
-  and never shown again, only "set, ends in ••••" plus the last four characters). It is read from the
-  environment, and never logged, written to state or sent to the UI.
-- The key is billed to a Claude Console organization, not to a claude.ai plan. Some plans include
-  claimable API credits; check your account.
+- Set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (from Google AI Studio) and/or `OPENROUTER_API_KEY`
+  either on Settings -> Credentials or in `.env`. Settings is write-only: the key is saved to `.env`
+  and only "set, ends in ..." with the last four characters is shown back. Keys are never logged,
+  written to state or sent to the UI.
+- Each key is billed by its provider, not by a chat subscription. The Anthropic key is billed to a
+  Claude Console organization; some Claude plans include claimable API credits, so check your account.
 - A Claude Code login token is not an API key and will not work here.
-- Tier-3 runs use meta-skills' own agent loop with the configured provider. Meta-skills does not run Claude Code or Kiro; it only reads their session files and writes their file formats.
+- Use a dedicated key with a low spend limit for skill tests (see the sandbox note in
+  [docs/configuration.md](docs/configuration.md#tier-3-sandbox)).
+- Meta-skills does not run Claude Code or Kiro. It only reads their session files and writes their
+  file formats.
 
-Default model per job (all configurable per job in Settings or `config.default.json`):
+Each job has its own provider and model: author, autofix, chat, tests, probes, atlas, summaries,
+judge and agent. Shipped defaults (Anthropic), all configurable per job in Settings or
+`config.default.json`:
 
 | Job | Model |
 |---|---|
 | Skill authoring, auto-fix, chat | `claude-opus-5-5` |
 | Window and session summaries, atlas naming | `claude-haiku-5-5` |
-| Test and probe drafts, Tier-3 agent (demo default) | `claude-sonnet-5-5` |
-| Judge | `claude-sonnet-5-5` |
+| Tests, probes, Tier-3 agent, judge | `claude-sonnet-5-5` |
 
-Spend is capped by one monthly budget, `budgets.totalMonthlyUsd` (set to 40 by default). Calls
-and Tier-3 starts are refused once it is reached.
-See [docs/configuration.md](docs/configuration.md).
+OpenRouter has no default models: any job that uses it needs a model chosen in Settings. A model
+flagged `tools: false` cannot be the agent.
+
+Spend is capped by one combined monthly budget across providers, `budgets.totalMonthlyUsd` (40 by
+default), plus optional per-provider budgets. Calls and Tier-3 starts are refused once the cap is
+reached. A run whose cost cannot be priced needs explicit confirmation; an unknown cost is never
+counted as free. See [docs/configuration.md](docs/configuration.md).
 
 ## Architecture
 
@@ -162,6 +181,10 @@ library, so a test run never touches your real library or state.
 - Redaction is best effort. Source code, commands and diffs are not redacted and go to the model
   when authoring is on.
 - The judge can share a model family with the agent it grades.
+- Repo-read drafting (the model reading files in your repos while authoring) is not available.
+- The Podman path is untested.
+- With the default `basic` sandbox, a Tier-3 agent command can still read `.env` in the mounted
+  checkout.
 - Single user, local machine. The server binds to loopback by default.
 - No measured results are published yet.
 

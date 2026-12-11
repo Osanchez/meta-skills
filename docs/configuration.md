@@ -11,8 +11,9 @@ template is `.env.example`).
 | Skill library location | Settings -> Skill library, or `METASKILLS_LIBRARY_ROOT` |
 | Root folder repos are looked for in | Settings -> Root folder (default `~`) |
 | Repos and their locations | Settings -> Repositories |
-| Authoring harness, model, effort | Settings -> Harness |
-| Anthropic API key | `ANTHROPIC_API_KEY` in `.env` |
+| Provider, model and effort per job | Settings -> Models (`models.<job>`) |
+| Provider API keys | Settings -> Credentials, or `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` in `.env` |
+| Tier-3 sandbox | `evaluation.sandbox` in `state/config.json` (Settings shows it read-only) |
 | GitHub token for push/PR | Settings -> GitHub (`GH_TOKEN` in `.env`) |
 | Ticket key prefix for commits/PRs | `delivery.ticketPrefix` (empty by default) |
 | Skill quality scoring and validation | `npm run skills:judge -- --report`, `npm run skills:validate` |
@@ -29,37 +30,95 @@ empty. Turn jobs on in **Schedules** once you have sessions.
 
 ## Models
 
-Each job has a provider, model and effort under `models.<job>` (providers: Anthropic, Gemini,
-OpenRouter). The older `authoring.provider` and `authoring.byHarness` keys are read as fallbacks;
-the retired values `claude-code` and `kiro-cli` are ignored. Jobs are author, autofix, chat, tests, atlas, summaries and judge.
+Each job has a provider, model and effort under `models.<job>`. Providers: Anthropic (`anthropic`),
+Gemini (`gemini`) and OpenRouter (`openrouter`). No others are supported. Jobs: author, autofix,
+chat, tests, probes, atlas, summaries, judge and agent.
+
+The older `authoring.provider`, `authoring.byHarness`, `authoring.models`, `evaluation.agentModel` and
+`evaluation.judge` keys are still read as fallbacks, and the old provider id `api` is read as
+`anthropic`. Settings writes only `models.<job>`. The retired values `claude-code` and `kiro-cli` are
+ignored: meta-skills no longer runs either CLI.
+
+Shipped defaults (`config.default.json`), all on `anthropic`:
 
 | Job | Default |
 |---|---|
 | author, autofix, chat | `claude-opus-5-5` |
 | summaries, atlas | `claude-haiku-5-5` |
-| tests (test and probe drafts) | `claude-sonnet-5-5` |
+| tests, probes | `claude-sonnet-5-5` |
 | judge | `claude-sonnet-5-5` |
-| Tier-3 agent (`evaluation.agentModel`) | `claude-sonnet-5-5` |
+| agent (Tier-3 runs) | `claude-sonnet-5-5` |
 
-`authoring.rates` holds USD-per-1M-token rates, used to price calls that report no cost. A model
-with no row reports unknown cost, never 0.
+If you pick Gemini for a job without naming a model, the registry defaults are `gemini-4-carbon`
+(author, autofix, chat), `gemini-4-neon` (tests, probes, judge), `gemini-3.5-flash-lite` (summaries,
+atlas) and `gemini-4-hydrogen` (agent).
 
-Repo-read authoring (the model reads files in your repos) is not supported under any provider for
-now (a known limit).
+OpenRouter has no default models. A job that uses it needs a model id chosen in Settings. A model
+flagged `tools: false` cannot be the agent and is not offered for that job.
+
+### Keys
+
+Keys are set on Settings -> Credentials or in `.env`: write-only, only the last four characters are
+shown, never logged. Settings warns, and does not refuse, when a key has an unusual prefix (Gemini
+keys usually start with `AIza`, OpenRouter keys with `sk-or-`). Meta-skills never calls the provider
+to validate a key. Each provider bills its own key. The Anthropic key is billed to a Claude Console
+organization, not a chat subscription, and a Claude Code login token is not an API key.
+
+### Rates
+
+`providers.<id>.rates` holds USD-per-1M-token rates, used to price calls that report no cost. The
+older `authoring.rates` is read as a fallback. OpenRouter reports the cost it charged. A model with
+no rate and no reported cost has an unknown cost, never 0.
+
+Repo-read authoring (the model reads files in your repos) is not available under any provider (a
+known limit).
+
+## Skill tests (Tier-3)
+
+Lift, regression and routing runs use meta-skills' own agent loop (`bench/agent`), not Claude Code or
+Kiro. The agent has seven tools: Bash, Read, Glob, Grep, Write, Edit and Skill. The tools and the
+prompt are identical for every provider; only the skills index differs between the with-skill and
+no-skill conditions. Default budgets per trial: 40 turns, 1,500,000 cumulative tokens, 20 minutes of
+wall-clock time and 32,000 output tokens per turn. Each result records the provider, model, loop
+version and sandbox mode. Results are grouped by provider, model and loop version and are never
+pooled. Results from the old Claude Code and Kiro runners show as "(legacy)" and are kept out of the
+headline.
+
+### Tier-3 sandbox
+
+`evaluation.sandbox` is `basic` (default) or `uid`. Which to use is the operator's choice. Every
+trial records the mode that actually ran.
+
+| | `basic` (default) | `uid` |
+|---|---|---|
+| Agent command environment | Allowlist: `PATH`, `LANG`, `TERM`, a per-trial `HOME`, git push-block and test stand-in variables. Every `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `METASKILLS_*` variable is removed. | Same |
+| Per command | Own process group, killed on timeout (120 s default, 600 s maximum); output capped | Same |
+| Files in the mounted checkout, including `.env` | Still readable by agent commands | Agent commands run as a separate unprivileged user (`setpriv`), so files only the app user can read, such as `.env` at mode 0600, are not readable |
+| Network | Not restricted | Not restricted |
+| Needs | Nothing | `setpriv` and two container capabilities (setuid, setgid). The shipped compose files do not add them and `uid` is not enabled by default. |
+
+If `uid` is chosen but cannot start (missing `setpriv`, missing capability), commands run as `basic`
+and a warning is recorded. Neither mode isolates the network or hides world-readable files. Use a
+dedicated key with a low spend limit for skill tests.
 
 ## Budget
 
-`budgets.totalMonthlyUsd` is one combined monthly cap in dollars, `40` by default.
-It counts API spend and Tier-3 runs from `state/llm-usage.jsonl`, and covers only what this hub
-spent, not account-wide spend. Old Kiro usage rows were billed in credits, which are never converted to
-dollars (`budgets.kiro-cli.monthlyCredits`, read for history). `0` means no budget.
+`budgets.totalMonthlyUsd` is one combined monthly cap in dollars across all providers, `40` by
+default. `0` means no cap. It sums priced model calls from `state/llm-usage.jsonl`, the old measured
+Claude Code rows and Tier-3 trials, and covers only what this hub spent, not account-wide spend.
+Optional per-provider budgets are `budgets.<provider>.monthlyUsd`. Old Kiro usage rows were billed in
+credits, which are never converted to dollars (`budgets.kiro-cli.monthlyCredits`, read for history).
+
+Before a Tier-3 run starts, the planned cost is estimated from the agent model's rates. If the model
+has no rates and the provider does not report cost, the run is refused unless you explicitly confirm
+the unknown cost. A bare `--yes` is not enough. Nothing with an unknown cost counts as free.
 
 Tier-3 also has its own run cap: `evaluation.schedule.monthlyInvocations` (agent runs per month,
 0 = off).
 
 ## Evaluation judge
 
-`evaluation.judge` sets the provider and model that grade open-ended output. A judge from the same
+The `judge` job (`models.judge`; `evaluation.judge` is the older key) sets the provider and model that grade open-ended output. A judge from the same
 model family as the agent is allowed. Each result records `familyCheck` (`same`, `different` or
 `agent-family-unknown`).
 

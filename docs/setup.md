@@ -6,8 +6,8 @@ Install paths, the two-folder layout, and running as a service. For settings, se
 ## Requirements
 
 - Node 22.13 or newer (`node:sqlite`), and git
-- An `ANTHROPIC_API_KEY` for authoring (see "Model access" in the [README](../README.md))
-- Claude Code (or Kiro) only as a source of captured sessions; meta-skills never runs either.
+- A key for at least one provider (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENROUTER_API_KEY`); see "Model access" in the [README](../README.md)
+- Claude Code (hook capture) or Kiro (session import) only as a source of sessions; meta-skills never runs either CLI.
 - Python 3 with `requests`, only for PR delivery and Jira/GitHub context (`integrations/`)
 - Docker or podman, for the container path
 
@@ -15,21 +15,30 @@ Install paths, the two-folder layout, and running as a service. For settings, se
 
 ```bash
 npm run setup
-cp .env.example .env            # set ANTHROPIC_API_KEY here, or later on the Settings page (write-only)
+cp .env.example .env            # set a provider key here, or later on Settings -> Credentials (write-only)
 cd docker && ./metaskills.sh up
 ./metaskills.sh help            # status, logs, doctor, down, ...
 ```
 
-The engine is detected: set `ENGINE=docker` or `ENGINE=podman` to force one, otherwise docker is
-used unless podman is present. <!-- VERIFY: engine detection rule per unit D1 --> `./metaskills.sh doctor` reports the engine and whether
-`ANTHROPIC_API_KEY` is set (set or unset only, never the value).
+The engine is detected: set `ENGINE=docker` or `ENGINE=podman` to force one. Otherwise podman is used
+if it is installed, else docker. The Podman path is untested. `./metaskills.sh doctor` reports the
+engine and whether `ANTHROPIC_API_KEY` is set (set or unset only, never the value).
+
+Open the UI at `http://127.0.0.1:8095/`, not `localhost`: `localhost` can resolve to IPv6 and hang on
+some Windows setups. On WSL2, Windows shuts the distro down when it is idle, which stops the
+container, so keep an Ubuntu terminal open (or similar) while the container runs.
+
+Inside the container `METASKILLS_IN_CONTAINER=1` turns off the `install-update` scheduled job by
+default, since it would copy skills into a container HOME that no host tool reads.
 
 The container does not mount `~/.claude` and holds no credentials file. Capture hooks therefore
 run on the host: use `npm run ms:capture:install` there. Inside the container, hook auto-install
 is off (`METASKILLS_CAPTURE_AUTOINSTALL=0`).
 
 Registered repos and `--add-dir` use absolute host paths, so the compose files mount the app
-checkout (and any repo you register) at the same path as on the host. <!-- VERIFY: same-path mounts per unit D1 -->
+checkout at the same path as on the host (set `METASKILLS_APP_DIR` in `.env`). To mount demo repos too,
+set `METASKILLS_REPOS_DIR`; `metaskills.sh` then adds `docker-compose.repos.yaml`, which mounts it at the
+same path.
 To use a library elsewhere, add a volume for it in `docker/docker-compose.yaml` and set
 `METASKILLS_LIBRARY_ROOT` to its path inside the container.
 
@@ -93,8 +102,11 @@ systemctl --user daemon-reload && systemctl --user enable --now metaskills
 journalctl --user -u metaskills -f
 ```
 
-The unit assumes the checkout is at `~/meta-skills`. Edit its three paths if not.
-`bin/serve.sh` finds `node` and `claude`, which systemd's PATH usually cannot.
+The unit assumes the checkout is at `~/meta-skills`. Edit its three paths if not (`WorkingDirectory`,
+`ExecStart` and `EnvironmentFile`). It runs `bin/serve.sh`, which finds `node`, which systemd's minimal PATH
+usually cannot. `.env` is read through `EnvironmentFile=-` (the leading `-` makes it optional), and the
+unit sets `NoNewPrivileges=true` and `PrivateTmp=true`. It runs on the host, so none of the container
+settings above apply.
 
 ## Integrations
 
