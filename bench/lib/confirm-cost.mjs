@@ -1,7 +1,6 @@
 /**
  * confirm-cost.mjs — the one gate every Tier-3 runner goes through before it spends a real agent
- * call. Tier 3 is the one tier in this system that is not free (see
- * .ai-shared/steering/scoped/metaskills.md): it costs real tokens/dollars. (It no longer empties
+ * call. Tier 3 is the one tier in this system that is not free: it costs real tokens/dollars. (It no longer empties
  * ~/.claude/skills — isolation moved to a per-run directory, as the warning text below already
  * says.) A script that just ran would never warn about that twice a
  * day; a human invoking it from a terminal, or a web UI invoking it on a human's behalf, needs to

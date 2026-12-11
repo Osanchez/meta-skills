@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Renders client-bootstrap/bootstrap.base.md (+ optional per-repo overlay) into IDE-specific
 // always-on bootstrap surfaces — for every repo registered in .ai-shared/context/repos.yaml
-// that has a local checkout, not just dev-tools. See docs/specs/multi-repo-bootstrap-projection.md.
+// that has a local checkout, not just dev-tools.
 // AGENTS.md's skills block is the one exception (see SKILLS_BLOCK_EXCEPTION below) —
 // scripts/skills/compose-agents.mjs already renders it there for dev-tools.
 //

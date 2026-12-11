@@ -2,8 +2,8 @@
 /**
  * capture-seal.mjs — Claude Code Stop + SessionEnd hook (one script, dispatches on event name).
  *
- * `Stop` fires once per agent TURN, not once per session (confirmed empirically — see
- * docs/specs/autonomous-meta-skills.md and this build's hook-payload probe) — it only
+ * `Stop` fires once per agent TURN, not once per session (confirmed empirically with a
+ * hook-payload probe) — it only
  * turn-seals. `SessionEnd` is documented to fire on /clear, resume, logout, and
  * prompt_input_exit, but NOT guaranteed on SIGKILL — the idle sweep (lib/session.mjs
  * idleSweep, run by the ingest job) is the backstop for sessions that never get one.

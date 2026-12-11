@@ -2,7 +2,7 @@
 // Projects the canonical skills (.ai-shared/skills/) into every registered repo's IDE skill
 // directories — .claude/skills, .cursor/skills, .kiro/skills — so Claude Code, Cursor, and Kiro all
 // have skills parity. Driven by the same repos.yaml registry and --repo/--dry-run target as the
-// bootstrap projection (generate-bootstrap.mjs). See docs/specs/multi-repo-bootstrap-projection.md §6.
+// bootstrap projection (generate-bootstrap.mjs).
 //
 // The canonical source may later be an external repo OpenSkills pulls from; only SKILLS_SRC changes.
 // Projection is a plain recursive copy (byte-identical to source, so SHA parity is exact); it does

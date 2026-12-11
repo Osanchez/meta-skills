@@ -6,7 +6,7 @@ deployment see the top-level README.
 
 Turns the meta-skills loop from a *recommender* (detect a gap, point a human at the docs) into
 an *autonomous author* (draft/repair skills from what actually happens when agents work, human
-veto as the only manual step) — see `docs/specs/autonomous-meta-skills.md` for the locked design.
+veto as the only manual step).
 
 **Status: fully built.** Capture → redact → cluster → author (Claude Code or Kiro CLI) → gate → review → approve
 → branch/PR, plus a local web UI (Dashboard / Skills / Evals / Review queue / Atlas / Schedules /
@@ -317,7 +317,7 @@ missing credential costs you the push, not the draft.
 ## Canary: post-merge monitoring
 
 The `canary-monitor` scheduled job (`lib/canary.mjs`) is the CANARY / MONITOR stage of
-`docs/specs/autonomous-meta-skills.md` §5 Phase 3, and closes a gap `merge.mjs` names explicitly:
+the autonomous pipeline (the phase after merge), and closes a gap `merge.mjs` names explicitly:
 nothing else ever moves a candidate past `approved`. It does two independent things, every run:
 
 1. **Reconciles PRs.** For every `approved` candidate with a PR open, it asks GitHub the PR's real
@@ -361,7 +361,7 @@ Settings tab. It is what this hub spent, not account-wide spend.
 ## First run — nothing to set up by hand
 
 A fresh clone has no `state/config.json`, no `state/schedules.json`, no `state/sessions/` and no
-capture flag; `state/` ships with nothing but its own `.gitignore`. That is a supported state, not a
+capture flag; `state/` is git-ignored and created at runtime, so a fresh clone has no `state/` directory at all. That is a supported state, not a
 half-installed one:
 
 - **Readers degrade.** A missing config file means "no overrides" (defaults from

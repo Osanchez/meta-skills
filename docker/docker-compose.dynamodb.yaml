@@ -1,5 +1,5 @@
 # DynamoDB Local — AWS's official local emulator, same wire API/SDK as real AWS DynamoDB.
-# Standalone on purpose (like docker/minio/docker-compose.minio.yaml): useful regardless
+# Standalone on purpose: useful regardless
 # of whether the meta-skills web UI itself runs via systemd (host-native) or the container path
 # in docker-compose.yaml, so it isn't bundled into either.
 #

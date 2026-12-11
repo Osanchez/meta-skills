@@ -1,7 +1,6 @@
 /**
  * config.mjs — the Node build pipeline's YAML reader: a deliberately minimal regex-based parser,
- * kept hand-rolled so this repo's tooling needs no YAML dependency (see
- * docs/specs/multi-repo-bootstrap-projection.md).
+ * kept hand-rolled so this repo's tooling needs no YAML dependency.
  *
  * Consumers: scripts/ai/{validate,generate-bootstrap}.mjs and .ai-shared/metaskills/lib/
  * {redact,context-signals}.mjs. It lived under .ai-shared/mcp/ until the signal log was removed —
