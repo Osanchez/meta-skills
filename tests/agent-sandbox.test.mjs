@@ -1,12 +1,11 @@
 /**
- * agent-sandbox.test.mjs — bench/agent/sandbox.mjs: env allowlist, process-group kill, output cap, uid fallback.
+ * agent-sandbox.test.mjs — bench/agent/sandbox.mjs: env allowlist, process-group kill, output cap. uid mode: tests/agent-sandbox-uid.test.mjs.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { buildSandboxEnv, createSandbox, MAX_TIMEOUT_MS } from '../bench/agent/sandbox.mjs';
 
 const parent = () => ({
@@ -75,39 +74,6 @@ test('output is capped, keeping the head and the tail', async () => {
     assert.match(r.output, /TAILMARK/);
     assert.match(r.output, /bytes truncated/);
     assert.ok(r.bytes > 200000);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('uid mode falls back to basic with a warning when setpriv is unavailable', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-sb-'));
-  try {
-    const bin = join(dir, 'bin');
-    mkdirSync(bin);
-    symlinkSync(execFileSync('which', ['bash'], { encoding: 'utf8' }).trim(), join(bin, 'bash')); // bash only: no setpriv on PATH
-    const sb = createSandbox({ config: { evaluation: { sandbox: 'uid' } }, parentEnv: { ...parent(), PATH: bin }, home: dir, cwd: dir });
-    assert.equal(sb.requested, 'uid');
-    const r = await sb.run('echo ran');
-    assert.match(r.output, /ran/);
-    assert.equal(r.mode, 'basic');
-    assert.equal(sb.mode, 'basic');
-    assert.equal(sb.warnings.length, 1);
-    assert.match(sb.warnings[0], /uid.*unavailable.*basic/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('uid mode without privileges (EPERM) falls back cleanly; with privileges it reports uid', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'ms-sb-'));
-  try {
-    const sb = createSandbox({ config: { evaluation: { sandbox: 'uid' } }, parentEnv: { ...parent(), METASKILLS_AGENT_UID: '2000', METASKILLS_AGENT_GID: '2000' }, home: dir, cwd: dir });
-    const r = await sb.run('id -u');
-    assert.equal(r.exitCode, 0);
-    if (process.getuid?.() === 0) {
-      assert.equal(r.mode, 'uid');
-      assert.equal(r.output.trim(), '2000');
-    } else {
-      assert.equal(r.mode, 'basic');
-      assert.equal(sb.warnings.length, 1);
-    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

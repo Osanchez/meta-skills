@@ -1,12 +1,21 @@
-# Docker override: run as your host uid:gid so files written to the bind mount stay yours.
+# Docker override: the container starts as root with almost no capabilities, and docker/entrypoint.sh
+# immediately drops to METASKILLS_UID:METASKILLS_GID (your host uid:gid, so files written to the bind
+# mount stay yours) before running the app. The two kept capabilities let the app start Tier-3 agent
+# commands as a different unprivileged uid (evaluation.sandbox = uid), so they cannot read .env or the
+# app's process environment. SETPCAP lets setpriv trim the bounding set.
 # Set METASKILLS_UID / METASKILLS_GID in ../.env (`id -u`, `id -g`); both default to 1000.
 services:
   metaskills:
-    user: "${METASKILLS_UID:-1000}:${METASKILLS_GID:-1000}"
+    user: "0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - SETPCAP
     environment:
-      HOME: /home/metaskills
-    volumes:
-      - metaskills-home:/home/metaskills
-
-volumes:
-  metaskills-home: {}
+      METASKILLS_UID: "${METASKILLS_UID:-1000}"
+      METASKILLS_GID: "${METASKILLS_GID:-1000}"
+      # Under the checkout's (gitignored) state dir, which the app uid owns; the entrypoint creates it as
+      # that uid at mode 0700. A named volume would be root-owned, and the entrypoint has no CAP_CHOWN.
+      HOME: "${METASKILLS_APP_DIR:-/app}/state/home"

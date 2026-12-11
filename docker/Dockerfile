@@ -28,7 +28,13 @@ RUN set -eux; \
     rm -f "${tarball}" SHASUMS256.txt; \
     node --version
 
-# Working directory comes from compose (working_dir: ${METASKILLS_APP_DIR}), so the entrypoint is relative.
+# The entrypoint is copied INTO the image (root-owned, not writable by the app uid) rather than read from
+# the bind-mounted checkout: it runs as root, and a script in a mount the app uid can edit would be a
+# way back to root. Changing it needs one rebuild; the application code still needs only a restart.
+# It drops to METASKILLS_UID with setpriv (numeric ids need no passwd entry, so no user is created; the
+# Tier-3 agent uid 2000 is also numeric only), then runs `node cli.mjs serve` relative to working_dir.
+COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/metaskills-entrypoint
+
 EXPOSE 8095
 
-ENTRYPOINT ["node", "cli.mjs", "serve"]
+ENTRYPOINT ["/usr/local/bin/metaskills-entrypoint"]

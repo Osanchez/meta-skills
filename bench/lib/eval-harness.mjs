@@ -24,12 +24,13 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, cpSync, symlinkSync, rmSync, mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { REPO_ROOT, BENCH_DIR } from '../../lib/paths.mjs';
 import { parseClaudeUsage } from '../../lib/skill-eval-log.mjs';
 import { packageCopyFilter } from '../../tooling/skill-package.mjs';
 import { getConfig } from '../../lib/config.mjs';
+import { isUidSandbox, shareForAgent } from '../agent/sandbox.mjs';
 import { PROVIDERS, DEFAULT_PROVIDER, canonicalProviderId, resolveJob } from '../../lib/providers/registry.mjs';
 
 /** The provider ids a run can be stamped with (`harness: <provider id>`). */
@@ -419,6 +420,7 @@ export function resolveAgentRun(config = {}, { env = process.env, provider: over
 function classify(result, { status, spawnError }) {
   const text = `${result?.result ?? ''}`;
   const failed = Boolean(result?.is_error) || (typeof status === 'number' && status !== 0) || Boolean(spawnError);
+  if (result?.ms_agent?.stopReason === 'sandbox') return 'sandbox';
   if (failed && AUTH_FAILURE_RE.test(`${text} ${spawnError ?? ''}`)) return 'auth';
   if (failed && result?.subtype === 'error_error' && ENV_FAILURE_RE.test(text)) return 'env';
   return null;
@@ -441,6 +443,7 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
 
     /** A private directory holding exactly the intended skills, and a per-run HOME. */
     isolate(skillName) {
+      const uid = isUidSandbox(config);
       const root = tempDir('agent');
       const skillsDir = join(root, 'skills');
       mkdirSync(skillsDir, { recursive: true });
@@ -450,8 +453,10 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
       const installed = installedIn(skillsDir);
       assertExactly(installed, skillName, skillsDir);
       const home = perRunHome(join(root, 'home'));
+      const env = { HOME: home, BENCH_AGENT_SKILLS_DIR: skillsDir, ...evalSafetyEnv(root) };
+      if (uid) shareForAgent([root]); // the agent uid reads the skills and writes in HOME
       return {
-        env: { HOME: home, BENCH_AGENT_SKILLS_DIR: skillsDir, ...evalSafetyEnv(root) },
+        env,
         installed,
         cleanup: () => rmSync(root, { recursive: true, force: true }),
       };
@@ -459,7 +464,7 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
 
     // The skills index comes from --skills-dir, so a worktree needs nothing beyond the skill-free
     // checkout addSkillFreeWorktree already guarantees.
-    prepareWorktree() {},
+    prepareWorktree(path) { if (path && isUidSandbox(config)) shareForAgent([path]); },
 
     buildArgs(cwd, { addDirs = [], env = {}, model: m, provider: p, effort: e } = {}) {
       const args = [runScript, '--provider', p ?? resolved.provider, '--cwd', cwd];
@@ -474,7 +479,7 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
     /** One trial, retried while the provider is overloaded or rate-limiting (not the task failing). */
     run(input, cwd, opts = {}) {
       let r = this.runOnce(input, cwd, opts);
-      for (let i = 0; i < retries && r.envFailed; i++) {
+      for (let i = 0; i < retries && r.envFailed && !r.sandboxFailed; i++) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
         r = this.runOnce(input, cwd, opts);
       }
@@ -489,6 +494,12 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
       // (per-run HOME, git push-block, stand-ins) rides on top. Tool processes get no secret at all.
       const childEnv = { ...scopeSecrets(baseEnv, [keyEnvFor(prov)]), ...env };
       delete childEnv.BENCH_AGENT_SKILLS_DIR;
+      // uid mode: the agent user shares this process's gid. Re-share just before it runs, so anything the
+      // runner created since (a case's setup, stand-ins) is group-readable too. Fails loudly, never half-shared.
+      if (isUidSandbox(config)) {
+        shareForAgent([cwd, ...addDirs, env.HOME, env.BENCH_AGENT_SKILLS_DIR,
+          env.GH_CONFIG_DIR && dirname(env.GH_CONFIG_DIR), env.METASKILLS_STANDIN_RESPONSES && dirname(env.METASKILLS_STANDIN_RESPONSES)]);
+      }
       const startedAt = Date.now();
       const res = spawnSync(process.execPath, args, {
         cwd: REPO_ROOT, input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: childEnv, timeout: AGENT_PROCESS_TIMEOUT_MS,
@@ -515,6 +526,10 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
       const base = { usage, durationMs: Date.now() - startedAt, started, model: ms.model ?? useModel, spendUnit: 'usd', ...stamps };
       const steps = started ? transcriptFromStream(stdout) : null;
       const kind = started ? classify(result, { status: res.status, spawnError: res.error?.message }) : null;
+      if (kind === 'sandbox') {
+        // uid sandbox could not be entered: fail closed, name the cause, never retry or fall back.
+        return { ...base, authFailed: true, envFailed: true, sandboxFailed: true, failure: String(result?.result ?? 'the uid sandbox is unavailable').slice(0, 300), commands: null, skillCalls: null, transcript: null };
+      }
       if (kind === 'auth') {
         return { ...base, authFailed: true, failure: `the provider rejected the key: ${`${result?.result ?? ''} ${failure ?? ''}`.trim().slice(0, 200)}`, commands: null, skillCalls: null, transcript: null };
       }

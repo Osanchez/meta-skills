@@ -13,7 +13,7 @@ template is `.env.example`).
 | Repos and their locations | Settings -> Repositories |
 | Provider, model and effort per job | Settings -> Models (`models.<job>`) |
 | Provider API keys | Settings -> Credentials, or `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` in `.env` |
-| Tier-3 sandbox | `evaluation.sandbox` in `state/config.json` (Settings shows it read-only) |
+| Tier-3 sandbox | `evaluation.sandbox` in `state/config.json` (Settings shows it read-only); default `uid` in the container, `basic` otherwise |
 | GitHub token for push/PR | Settings -> GitHub (`GH_TOKEN` in `.env`) |
 | Ticket key prefix for commits/PRs | `delivery.ticketPrefix` (empty by default) |
 | Skill quality scoring and validation | `npm run skills:judge -- --report`, `npm run skills:validate` |
@@ -86,20 +86,24 @@ headline.
 
 ### Tier-3 sandbox
 
-`evaluation.sandbox` is `basic` (default) or `uid`. Which to use is the operator's choice. Every
-trial records the mode that actually ran.
+`evaluation.sandbox` is `uid` or `basic`. The default is `uid` inside the container
+(`METASKILLS_IN_CONTAINER=1`) and `basic` everywhere else; an explicit value in `state/config.json`
+wins. Every trial records the mode that ran.
 
-| | `basic` (default) | `uid` |
+| | `basic` | `uid` (container default) |
 |---|---|---|
 | Agent command environment | Allowlist: `PATH`, `LANG`, `TERM`, a per-trial `HOME`, git push-block and test stand-in variables. Every `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `METASKILLS_*` variable is removed. | Same |
 | Per command | Own process group, killed on timeout (120 s default, 600 s maximum); output capped | Same |
-| Files in the mounted checkout, including `.env` | Still readable by agent commands | Agent commands run as a separate unprivileged user (`setpriv`), so files only the app user can read, such as `.env` at mode 0600, are not readable |
+| Files in the mounted checkout, including `.env` | Readable by agent commands | Agent commands run as uid 2000 with no capabilities (`setpriv`), so `.env` (mode 0600), the app directory and the server's `/proc/<pid>/environ` are unreadable |
 | Network | Not restricted | Not restricted |
-| Needs | Nothing | `setpriv` and two container capabilities (setuid, setgid). The shipped compose files do not add them and `uid` is not enabled by default. |
 
-If `uid` is chosen but cannot start (missing `setpriv`, missing capability), commands run as `basic`
-and a warning is recorded. Neither mode isolates the network or hides world-readable files. Use a
-dedicated key with a low spend limit for skill tests.
+In `uid` mode the agent shares the server's group and runs with umask 002. The per-trial worktree,
+`HOME` and skills folders are made group-shared (mode 2770, files group read/write) so the agent can
+work in them and the server can read the results. `uid` fails closed: if the switch cannot be made
+(`setpriv` missing, no setuid/setgid capability), the trial refuses to run, is marked as an environment
+failure and names the cause. It never falls back to `basic`. `basic` runs only when configured, or
+outside the container. The agent can still reach the network, and anything it can read through its own
+shared folders is not secret. Use a dedicated key with a low spend limit for skill tests.
 
 ## Budget
 

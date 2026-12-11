@@ -43,6 +43,9 @@ export function readSkillsIndex(skillsDir) {
     .sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
+/** Exit code of a trial refused because the uid sandbox cannot be entered. */
+export const SANDBOX_EXIT = 3;
+
 const KEY_ENV = { anthropic: 'ANTHROPIC_API_KEY', api: 'ANTHROPIC_API_KEY', gemini: 'GEMINI_API_KEY', openrouter: 'OPENROUTER_API_KEY' };
 
 function readStdin() {
@@ -71,8 +74,12 @@ async function main(argv, env) {
   const keyEnv = KEY_ENV[provider];
   if (!keyEnv) { process.stderr.write(`unknown provider "${provider}"\n`); return 2; }
 
+  // A config that cannot load must not silently weaken a container to 'basic': the mode default is
+  // derived from the env alone in that case.
   let config = {};
-  try { config = (await import('../../lib/config.mjs')).getConfig(); } catch { /* run on defaults */ }
+  try { config = (await import('../../lib/config.mjs')).getConfig(); } catch {
+    try { config = { evaluation: { sandbox: (await import('../../lib/config.mjs')).defaultSandboxMode(env) } }; } catch { /* run on defaults */ }
+  }
 
   const cwd = resolve(values.cwd);
   const addDirs = (values['add-dir'] ?? []).map((d) => resolve(d));
@@ -90,6 +97,20 @@ async function main(argv, env) {
   }
 
   const tools = createTools({ worktree: cwd, addDirs, skillsDir, config, parentEnv: env, home: env.HOME });
+  // uid mode fails closed: refuse before any model call (and spend) if the uid switch does not work.
+  const gate = tools.sandbox.check();
+  if (!gate.ok) {
+    out({ type: 'system', subtype: 'init', model: values.model ?? null, cwd, tools: [] });
+    out({
+      type: 'result', subtype: 'error_sandbox', is_error: true, result: gate.error,
+      num_turns: 0, total_cost_usd: null, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      modelUsage: {}, ms_agent: { loopVersion: LOOP_VERSION, provider, model: values.model ?? null, stopReason: 'sandbox', sandbox: tools.sandbox.mode },
+    });
+    return SANDBOX_EXIT;
+  }
+  // The Write/Edit tools run in this process (server uid, umask 077); in uid mode what they create must
+  // stay readable by the agent uid that runs Bash, which shares this process's gid.
+  if (tools.sandbox.mode === 'uid') process.umask(0o007);
   const systemExtra = `${repoContextBlock({ cwd, addDirs })}\n\n${skillsIndexBlock(readSkillsIndex(skillsDir))}`;
   const budgets = {};
   if (values['max-turns']) budgets.maxTurns = Number(values['max-turns']);

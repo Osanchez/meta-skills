@@ -31,6 +31,15 @@ container, so keep an Ubuntu terminal open (or similar) while the container runs
 Inside the container `METASKILLS_IN_CONTAINER=1` turns off the `install-update` scheduled job by
 default, since it would copy skills into a container HOME that no host tool reads.
 
+The container starts as root with all capabilities dropped except setuid, setgid and setpcap, and
+`docker/entrypoint.sh` immediately drops to `METASKILLS_UID:METASKILLS_GID` (default 1000) with `setpriv`
+before running the app. Skill-test agent commands then run as uid 2000 and cannot read `.env`, the app
+directory or the server's process environment (`evaluation.sandbox` = `uid`, the container default; see
+[configuration](configuration.md#tier-3-sandbox)). They still have network access. `HOME` is
+`<checkout>/state/home` (mode 0700), not a named volume. The entrypoint is copied into the image, so
+rebuild once after updating it (`./metaskills.sh up` rebuilds). The Podman path
+(`userns_mode: keep-id`, no root, `basic` sandbox unless configured) is unchanged and untested.
+
 The container does not mount `~/.claude` and holds no credentials file. Capture hooks therefore
 run on the host: use `npm run ms:capture:install` there. Inside the container, hook auto-install
 is off (`METASKILLS_CAPTURE_AUTOINSTALL=0`).

@@ -11,15 +11,21 @@
  *   - combined stdout/stderr is capped (head + tail).
  *
  * Modes (spec 3e): 'basic' (the above) and 'uid' (additionally switch to an unprivileged uid with
- * `setpriv`, so files the app uid owns, such as `.env` mode 0600, are unreadable). uid mode needs
- * CAP_SETUID/CAP_SETGID; when it is unavailable (EPERM, setpriv missing, uid unusable) the command
- * runs in 'basic' mode and a warning is recorded. `sandbox.mode` always reports what actually ran.
+ * `setpriv`, so files the app uid owns, such as `.env` mode 0600, the app dir and the server's
+ * /proc/<pid>/environ are unreadable). uid mode is the container default (lib/config.mjs) and FAILS
+ * CLOSED: when the switch is unavailable (setpriv missing, EPERM, uid unusable) commands return an
+ * error and `check()` reports the cause; there is no fallback to 'basic'. The agent uid shares the
+ * server's gid and runs with umask 002; the per-trial dirs it needs are made group-shared by
+ * shareForAgent().
  *
  * The files the agent can reach through Bash are NOT confined by this module in 'basic' mode;
  * that residual risk is why the mode is recorded on every trial.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, lstatSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 600_000;
@@ -85,58 +91,118 @@ function numericId(v) {
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_AGENT_ID;
 }
 
+/** True when the config asks for the uid sandbox (the one place the mode name is compared). */
+export function isUidSandbox(config) {
+  return config?.evaluation?.sandbox === 'uid';
+}
+
+/**
+ * The argv of one agent command in uid mode. Exact flags per the decision: no groups, no inheritable or
+ * ambient capabilities, no-new-privs; umask 002 so what the agent writes stays group-readable by the
+ * server. The command is a positional argument of the wrapper, never interpolated into it.
+ */
+export function uidCommand(command, { uid = DEFAULT_AGENT_ID, gid } = {}) {
+  return ['setpriv', [
+    `--reuid=${uid}`, `--regid=${gid}`, '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
+    'sh', '-c', 'umask 002; exec bash -c "$1"', 'sh', command,
+  ]];
+}
+
+/**
+ * Make trial dirs usable by the agent uid, which shares the server's gid: dirs 2770 (setgid), files
+ * g+rw (g+x where the owner has x), other bits cleared, symlinks left alone. Path components above each
+ * root, up to (not including) the temp root, get group execute so the agent can traverse but not list
+ * (0710), only where the server owns them. Throws on a chmod failure: uid mode must not run half-shared.
+ */
+export function shareForAgent(roots, { tmpRoot = tmpdir() } = {}) {
+  const uid = process.getuid?.();
+  const stop = resolve(tmpRoot);
+  const chmod = (p, mode) => {
+    try { chmodSync(p, mode); } catch (e) { if (e.code !== 'ENOENT') throw new Error(`could not share ${p} with the agent user: ${e.message}`); }
+  };
+  const walk = (p) => {
+    let st;
+    try { st = lstatSync(p); } catch { return; }
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      chmod(p, 0o2770);
+      for (const n of readdirSync(p)) walk(join(p, n));
+    } else if (st.isFile()) {
+      chmod(p, ((st.mode & 0o777) | 0o060 | ((st.mode & 0o100) ? 0o010 : 0)) & ~0o007);
+    }
+  };
+  for (const root of new Set(roots.filter(Boolean).map((r) => resolve(r)))) {
+    walk(root);
+    for (let d = dirname(root); d !== stop && d !== dirname(d) && d.startsWith(stop + sep); d = dirname(d)) {
+      let st;
+      try { st = lstatSync(d); } catch { break; }
+      if (uid !== undefined && st.uid !== uid) break; // not ours: leave it
+      if ((st.mode & 0o710) !== 0o710) chmod(d, (st.mode & 0o777 & ~0o007) | 0o710);
+    }
+  }
+}
+
 /**
  * @param {object} o
  * @param {object} [o.config]     reads config.evaluation?.sandbox defensively ('uid' | anything else = basic)
  * @param {object} [o.parentEnv]  the env to filter (default process.env)
  * @param {string} [o.home]       per-trial HOME
  * @param {string} [o.cwd]        default working directory (the worktree)
+ * @param {number} [o.serverGid]  the server's gid, which the agent shares (default process.getgid())
+ * @param {Function} [o.spawnFn] [o.spawnSyncFn]  injected for tests
  */
-export function createSandbox({ config = {}, parentEnv = process.env, home, cwd } = {}) {
-  const requested = config?.evaluation?.sandbox === 'uid' ? 'uid' : 'basic';
+export function createSandbox({ config = {}, parentEnv = process.env, home, cwd, serverGid = process.getgid?.(), spawnFn = spawn, spawnSyncFn = spawnSync } = {}) {
+  const requested = isUidSandbox(config) ? 'uid' : 'basic';
   const env = buildSandboxEnv(parentEnv, { home });
   const uid = numericId(parentEnv.METASKILLS_AGENT_UID);
-  const gid = numericId(parentEnv.METASKILLS_AGENT_GID);
+  const gid = serverGid;
   const warnings = [];
-  let uidUsable = null; // null = not probed yet
+  let checked = null; // null = not probed yet
 
-  function probeUid() {
-    if (uidUsable !== null) return uidUsable;
-    const r = spawnSync('setpriv', [`--reuid=${uid}`, `--regid=${gid}`, '--clear-groups', 'true'], { env, encoding: 'utf8', timeout: 10_000 });
-    if (r.error || r.status !== 0) {
-      uidUsable = false;
-      const why = r.error ? (r.error.code === 'ENOENT' ? 'setpriv is not installed' : r.error.message) : String(r.stderr || '').trim().split('\n')[0];
-      warnings.push(`sandbox 'uid' unavailable (${why || `exit ${r.status}`}); fell back to 'basic'`);
-    } else uidUsable = true;
-    return uidUsable;
+  /** uid mode only: can the switch be made? Runs the exact wrapper on `true`, once. */
+  function check() {
+    if (requested !== 'uid') return { ok: true, error: null };
+    if (checked) return checked;
+    let error = null;
+    if (!Number.isInteger(gid)) error = 'the server gid is unknown';
+    else if (uid === process.getuid?.()) error = `the agent uid ${uid} is the server's own uid`;
+    else {
+      const [bin, args] = uidCommand('true', { uid, gid });
+      const r = spawnSyncFn(bin, args, { env, encoding: 'utf8', timeout: 10_000 });
+      if (r.error) error = r.error.code === 'ENOENT' ? 'setpriv is not installed' : r.error.message;
+      else if (r.status !== 0) error = String(r.stderr || '').trim().split('\n')[0] || `setpriv exited with status ${r.status}`;
+    }
+    checked = error ? { ok: false, error: `sandbox 'uid' unavailable (${error}); refusing to run agent commands without it` } : { ok: true, error: null };
+    return checked;
   }
 
   const sandbox = {
     requested,
     warnings,
     env,
-    /** The mode that actually ran (or will run). */
-    get mode() {
-      if (requested === 'uid' && probeUid()) return 'uid';
-      return 'basic';
-    },
+    check,
+    /** The mode that runs. 'uid' never degrades to 'basic'. */
+    get mode() { return requested; },
     /**
-     * @returns {Promise<{output:string, exitCode:number|null, timedOut:boolean, mode:string, bytes:number}>}
+     * @returns {Promise<{output:string, exitCode:number|null, timedOut:boolean, mode:string, bytes:number, sandboxError?:string}>}
      */
     run(command, { cwd: runCwd = cwd, timeoutMs = DEFAULT_TIMEOUT_MS, outputCap = OUTPUT_CAP_BYTES } = {}) {
       const timeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS);
       const mode = sandbox.mode;
-      const [bin, args] = mode === 'uid'
-        ? ['setpriv', [`--reuid=${uid}`, `--regid=${gid}`, '--clear-groups', 'bash', '-c', command]]
-        : ['bash', ['-c', command]];
+      const c = check();
+      if (!c.ok) {
+        const output = `[${c.error}]`;
+        return Promise.resolve({ output, exitCode: null, timedOut: false, mode, bytes: output.length, sandboxError: c.error });
+      }
+      const [bin, args] = mode === 'uid' ? uidCommand(command, { uid, gid }) : ['bash', ['-c', command]];
       return new Promise((resolveRun) => {
         const cap = makeCapture(outputCap);
         let timedOut = false;
         let settled = false;
-        const child = spawn(bin, args, { cwd: runCwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawnFn(bin, args, { cwd: runCwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
         const timer = setTimeout(() => { timedOut = true; killGroup(child.pid); }, timeout);
-        child.stdout.on('data', (c) => cap.push(c));
-        child.stderr.on('data', (c) => cap.push(c));
+        child.stdout.on('data', (chunk) => cap.push(chunk));
+        child.stderr.on('data', (chunk) => cap.push(chunk));
         const finish = (exitCode, extra = '') => {
           if (settled) return;
           settled = true;
