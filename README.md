@@ -1,16 +1,21 @@
 # Meta-Skills Command Center
 
-A local hub that watches how coding agents actually work, finds procedures that keep coming up,
-drafts skills for them, and measures whether those skills help. A person approves every skill
-before it ships. Nothing is published on its own.
+Teams adopt coding agents fast, and agent skills pile up just as fast. Nothing tells you when a
+skill helps, when it stops helping, or when it breaks unrelated work. Meta-Skills is a local hub
+that watches how agents actually work, drafts skills for the procedures that keep recurring,
+and measures each skill against runs without it. A person approves every skill before it ships.
 
-The loop: **capture → cluster → author → gate → review → approve → measure.**
+![Dashboard](docs/images/dashboard.png) <!-- TODO screenshot -->
+
+## The loop
+
+**capture → cluster → author → gate → review → approve → measure.**
 
 - **Capture.** Claude Code hooks record each session's tool calls (redacted for secrets and PII).
   Kiro sessions can be imported.
 - **Cluster.** Sessions are cut into procedure windows, and windows that recur across sessions are
   grouped.
-- **Author.** A model drafts a skill for a cluster, through the local Claude Code CLI by default.
+- **Author.** A model drafts a skill for a cluster, through the Anthropic API by default.
 - **Gate.** Schema, references, forbidden strings, tests, contract and structure checks run on the
   draft.
 - **Review.** You read the draft, its gate results and its diff, then approve or reject it.
@@ -20,127 +25,125 @@ The loop: **capture → cluster → author → gate → review → approve → m
   (regression), and across the whole library (routing).
 
 It ships with no data: no sessions, no candidates, no results. The starter skill library holds only
-four skills about running the hub itself (`setup-metaskills-hub`, `write-skill-contract`,
-`write-regression-probe`, `skill-upgrade-assistant`).
+four skills about running the hub itself.
 
-## Requirements
+## Screenshots
 
-- Node 22.13 or newer (`node:sqlite`)
-- git
-- Claude Code CLI (`claude`) for authoring and Tier-3 runs. Kiro CLI is optional.
-- Python 3 with `requests`, only for PR delivery and Jira/GitHub context (`integrations/`)
+| | |
+|---|---|
+| ![Review clusters](docs/images/review-clusters.png) <!-- TODO screenshot --> | ![Review a candidate](docs/images/review-candidate.png) <!-- TODO screenshot --> |
+| Recurring procedures, grouped across sessions | A draft with its gate results and diff |
+| ![Skill detail](docs/images/skill-detail.png) <!-- TODO screenshot --> | ![Evals](docs/images/evals.png) <!-- TODO screenshot --> |
+| One skill, its history and its results | Lift, regression and routing results |
+
+## How evaluation works
+
+Three questions, each answered by a Tier-3 run that starts real agents on real tasks:
+
+| Measure | Question | How |
+|---|---|---|
+| **Lift** | Does the skill help on the task it was written for? | Run the same task with and without the skill, N times each, and compare. |
+| **Regression** | Does it hurt unrelated work? | Run control tasks owned by no skill with the skill installed, and compare against without. |
+| **Routing** | With the whole library installed, does the agent pick the right skill? | Run prompts against the full library and check which skill was used. |
+
+Deterministic checks come first: file contents, command exit codes, test results. A model judge
+grades only the open-ended output that a script cannot check. The judge may come from the same
+model family as the agent it grades. Every result records that (`familyCheck` is `same`,
+`different` or `agent-family-unknown`), so you can see it and discount it.
+
+<!-- TODO demo results -->
+
+## Safety by design
+
+- **Redaction fails closed.** Secrets, passwords, keys, tokens and PII are redacted or dropped at
+  capture, and the whole serialized record is re-checked. A leftover match drops the step or
+  session. This is a safeguard, not a guarantee: review what you capture
+  (`npm run ms:redact:check`). See [secret detection](docs/secret-detection.md).
+- **Egress guard.** A second, independent check runs on every prompt before it reaches a model.
+- **Tool-less authoring.** Under the API provider the authoring model gets no tools. It sees the
+  prompt and returns a draft.
+- **Per-run HOME.** <!-- VERIFY: confirm Tier-3 runs use a per-run HOME in the shipped code --> Tier-3 agent runs get their own HOME, so they do not read your
+  real configuration.
+- **Human approval.** Nothing is committed to the library, pushed or opened as a PR until a person
+  approves it.
+- **Off by default.** The cluster, author, gate and evaluation jobs ship disabled, auto-draft is
+  off, and the repo allowlist is empty. Nothing calls a model until you turn it on.
 
 ## Quick start
 
-```bash
-npm run setup                 # deps, UI build, an empty skill library at ./library, python venv, .env
-npm start                     # http://127.0.0.1:8095/
-npm run ms:capture:install    # start recording Claude Code sessions
-npm test                      # the full suite
-```
-
-`ms:capture:install` writes hooks into `~/.claude/settings.json`, so they apply to **every** Claude
-Code project on the machine. `npm run ms:capture:uninstall` removes them. The hub also installs
-them on start unless `capture.autoInstall` is false in Settings.
-
-## Two folders: the app and the skill library
-
-| | What | Where |
-|---|---|---|
-| **App** | This checkout: server, UI, bench runners, tooling, integration clients | `~/meta-skills` |
-| **State** | Sessions, candidates, schedules, logs, Tier-3 results, settings overrides | `./state/` (gitignored) |
-| **Skill library** | The git repo whose `.ai-shared/` folder holds the skills | `./library` by default |
-
-Skills and tests can name the library repo itself with the reserved repo key `library`.
-
-The library is a separate git repo because approving a skill commits to it. Its layout:
-
-```
-<library>/
-  .ai-shared/
-    skills/<name>/SKILL.md          one folder per skill
-    probes/                         regression probes (control tasks owned by no skill)
-    context/repos.yaml              repo registry (can stay empty; add repos in Settings)
-    context/sensitive-paths.yaml    paths the redactor never captures
-    context/forbidden-strings.yaml  strings a draft may not contain
-    guides/creating-skills.md       the authoring guide the prompt reads
-    guides/skill-contract-template.md
-    metaskills/skill-classification.json
-    mods/  workflows/  mcp/         Claude Code mods, Kiro workflows, MCP servers
-    personal/                       per-person settings (gitignored)
-```
-
-Any repo with that `.ai-shared/` layout can be the library, including one this hub did not
-create. Point at it in **Settings → Skill library** (or "Create empty library here" for a new
-folder), or set `METASKILLS_LIBRARY_ROOT` in `.env`. The change applies on the next restart.
-
-## Configuring for your environment
-
-Everything below is in the **Settings** page unless noted.
-
-| What | Where |
-|---|---|
-| Skill library location | Settings → Skill library, or `METASKILLS_LIBRARY_ROOT` |
-| Root folder repos are looked for in | Settings → Root folder (default `~`) |
-| Repos and their locations | Settings → Repositories (add, move, remove) |
-| Authoring harness, model, effort | Settings → Harness |
-| GitHub token for push/PR | Settings → GitHub (`GH_TOKEN` in `.env`) |
-| Ticket key prefix for commits/PRs | Settings → GitHub (`delivery.ticketPrefix`, empty by default) |
-| Skill quality scoring and validation | `npm run skills:judge -- --report`, `npm run skills:validate` |
-| Which repos the unattended path may draft for | `clustering.motif.autoDraft.repoAllowlist` (empty by default) |
-| Ticket-key projects for clustering | `METASKILLS_TICKET_PROJECTS=PROJ,OPS` in `.env` (default: any Jira-shaped key) |
-| Mods marketplace repo | `METASKILLS_MARKETPLACE_REPO` in `.env` |
-| Port, bind host, auth token | `METASKILLS_PORT`, `METASKILLS_BIND_HOST`, `METASKILLS_AUTH_TOKEN` |
-| Session storage | sqlite by default; `local` JSON or DynamoDB (`METASKILLS_STORAGE_BACKEND`) |
-
-Shipped defaults are deliberately inert: the cluster, author, gate and evaluation jobs are off,
-auto-draft is off, and the repo allowlist is empty. Turn them on in **Schedules** once you have
-sessions.
-
-## Running as a service
-
-**systemd (Linux, WSL2).** A user unit, so no sudo:
+Docker on Linux or WSL2 (podman works too; the engine is detected):
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cp metaskills.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now metaskills
-journalctl --user -u metaskills -f
-```
-
-The unit assumes the checkout is at `~/meta-skills`. Edit its three paths if not.
-`bin/serve.sh` finds `node` and `claude`, which systemd's PATH usually cannot.
-
-**Container (podman or docker).**
-
-```bash
-npm run library:init          # on the host, once
+npm run setup                  # deps, UI build, an empty skill library at ./library, .env
+cp .env.example .env           # if setup did not create it; then set ANTHROPIC_API_KEY
 cd docker && ./metaskills.sh up
+# http://127.0.0.1:8095/
 ```
 
-The container mounts only this checkout. To use a library elsewhere, add a volume for it in
-`docker/docker-compose.yaml` and set `METASKILLS_LIBRARY_ROOT` to its path inside the container.
+Native, with Node 22.13 or newer and git:
 
-## Integrations
+```bash
+npm run setup
+cp .env.example .env           # set ANTHROPIC_API_KEY
+npm start                      # http://127.0.0.1:8095/
+```
 
-`integrations/` holds the GitHub, Jira and Confluence clients the approve action and session
-context use. Credentials go in `personal/` (gitignored), for example
-`personal/jira_config.json`; see `integrations/README.md`.
+Start recording Claude Code sessions (run this on the host, not in the container):
 
-## Layout
+```bash
+npm run ms:capture:install
+# or, for one project only:
+npm run ms:capture:install -- --settings <repo>/.claude/settings.local.json
+```
+
+`ms:capture:install` without `--settings` writes hooks into `~/.claude/settings.json`, so they apply
+to every Claude Code project on the machine. `npm run ms:capture:uninstall` removes them.
+
+More detail: [docs/setup.md](docs/setup.md).
+
+## Model access
+
+Authoring, chat, summaries and the judge use the Anthropic API by default.
+
+- Put `ANTHROPIC_API_KEY` in `.env`. The key is read from the environment only. It is never
+  logged, never written to state and never sent to the UI.
+- The key is billed to a Claude Console organization, not to a claude.ai plan. Some plans include
+  claimable API credits; check your account.
+- A Claude Code login token is not an API key and will not work here.
+- Tier-3 runs execute the Claude Code CLI (`claude`) with the same key.
+- Kiro CLI is optional, as an alternative harness.
+
+Default model per job (all configurable per job in Settings or `config.default.json`):
+
+| Job | Model |
+|---|---|
+| Skill authoring, auto-fix, chat | `claude-opus-5-5` |
+| Window and session summaries, atlas naming | `claude-haiku-5-5` |
+| Test and probe drafts, Tier-3 agent (demo default) | `claude-sonnet-5-5` |
+| Judge | `claude-sonnet-5-5` |
+
+Spend is capped by one monthly budget, `budgets.totalMonthlyUsd` (set to 40 by default). Calls
+and Tier-3 starts are refused once it is reached. <!-- VERIFY: cap default of 40 and enforcement land with units A2/A4 -->
+See [docs/configuration.md](docs/configuration.md).
+
+## Architecture
 
 | Path | What |
 |---|---|
-| `cli.mjs` | Every command (`serve`, `status`, `ingest`, `gate`, `eval`, …) |
-| `lib/` | The pipeline. `roots.mjs` and `paths.mjs` derive every path. |
+| `cli.mjs` | Every command (`serve`, `status`, `ingest`, `gate`, `eval`, ...) |
+| `lib/` | The pipeline: redaction, clustering, authoring, gates, review state machine |
 | `web/` | `node:http` server, API routes, and the Vite/React UI in `web/app/` |
 | `hooks/` | Capture hooks and their installer |
-| `bench/` | Calibration and Tier-3 runners (`ms:calibrate*`, `ms:contract-lift`, `ms:routing`, …) |
-| `tooling/` | Skill library tooling: installs, mods, workflows, MCPs, repo settings, export |
-| `integrations/` | GitHub/Jira/Confluence clients (Python) |
-| `templates/library/` | The empty library `npm run setup` creates |
-| `tests/` | `node --test` suites. They build a throwaway fixture library and state dir per process, so a test run never touches your real library or state. |
-| `docs/design-notes.md` | Why each piece is shaped the way it is |
+| `bench/` | Calibration and Tier-3 runners (lift, regression, routing) |
+| `tooling/` | Skill library tooling: installs, export, validation |
+| `schemas/` | Session source specs (Claude Code, Kiro; Cursor is pending) |
+| `integrations/` | GitHub, Jira and Confluence clients (Python), optional |
+| `templates/library/` | The empty skill library `npm run setup` creates |
+| `tests/` | `node --test` suites on a throwaway library and state dir |
+
+The app, its state (`./state/`, gitignored) and the skill library (a separate git repo with an
+`.ai-shared/` folder) are three different places. See [docs/setup.md](docs/setup.md). Why each
+piece is shaped as it is: [docs/design-notes.md](docs/design-notes.md).
 
 ## Tests
 
@@ -148,6 +151,20 @@ context use. Credentials go in `personal/` (gitignored), for example
 npm test
 ```
 
-The preload (`tests/setup-isolated-state.mjs`) points state at a temp dir and builds a fixture
-skill library from `templates/library/` as a temp git repo. Running a test file without it
-fails loudly instead of writing to real state.
+The preload `tests/setup-isolated-state.mjs` points state at a temp dir and builds a fixture
+library, so a test run never touches your real library or state.
+
+## Status and limits
+
+- Capture is built for Claude Code hooks. Kiro sessions can be imported. Cursor is documented in
+  `schemas/` but not implemented. Exports cover the harnesses listed by
+  `node tooling/export-skill.mjs --list-harnesses`.
+- Redaction is best effort. Source code, commands and diffs are not redacted and go to the model
+  when authoring is on.
+- The judge can share a model family with the agent it grades.
+- Single user, local machine. The server binds to loopback by default.
+- No measured results are published yet.
+
+## License
+
+GPL-3.0-only. See the `LICENSE` file.
