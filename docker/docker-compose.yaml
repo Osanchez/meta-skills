@@ -9,7 +9,8 @@
 # Same-path mount: this checkout is mounted at ${METASKILLS_APP_DIR} INSIDE the container, and the
 # working dir is that path. Registered repos and --add-dir use absolute host paths, so set
 # METASKILLS_APP_DIR in ../.env to this checkout's absolute host path (compose does not expand ~).
-# Default /app works for the hub alone but not for host-path references.
+# metaskills.sh passes ../.env to compose (--env-file) so these ${...} values resolve; `env_file`
+# below only sets the container's environment. Default /app works for the hub alone but not for host-path references.
 #
 # The skill library defaults to <app dir>/library (run `npm run library:init` on the host first).
 # To use a library elsewhere, add a volume for it below and set METASKILLS_LIBRARY_ROOT to its path
@@ -39,8 +40,7 @@ services:
       METASKILLS_CAPTURE_AUTOINSTALL: "0"
     volumes:
       - "..:${METASKILLS_APP_DIR:-/app}"
-      # Optional demo repo, mounted at its own host path so absolute-path references resolve:
-      # - /home/you/demo-repo:/home/you/demo-repo
+      # Demo repos: set METASKILLS_REPOS_DIR (docker-compose.repos.yaml mounts it at the same path).
       # - /path/to/your/library:/library   # then set METASKILLS_LIBRARY_ROOT: /library
     ports:
       - "127.0.0.1:${METASKILLS_PORT:-8095}:${METASKILLS_PORT:-8095}"

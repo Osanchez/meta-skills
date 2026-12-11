@@ -44,17 +44,24 @@ esac
 # COMPOSE env, if set, replaces the command (word-split on purpose).
 if [[ -n "${COMPOSE:-}" ]]; then read -r -a COMPOSE_CMD <<<"$COMPOSE"; fi
 OVERRIDE_FILE="${SCRIPT_DIR}/docker-compose.${ENGINE}.yaml"
-ENV_FILE="${SCRIPT_DIR}/../.env"
+ENV_FILE="$(cd "$SCRIPT_DIR/.." && pwd)/.env"
 PORT="${METASKILLS_PORT:-8095}"
 DYNAMODB_PORT="${DYNAMODB_PORT:-8000}"
 
 # podman-compose 1.6.0 wraps every service in a pod by default, which conflicts with
 # userns_mode: keep-id ("--userns and --pod cannot be set together"), so it needs --in-pod false.
 # `docker compose` and the `podman compose` wrapper do not take that flag.
+# ../.env is passed with --env-file so compose interpolates ${METASKILLS_APP_DIR} etc. in the YAML
+# (env_file: in the YAML only sets the container's environment). Values are never printed.
+# Optional repos mount: added only when METASKILLS_REPOS_DIR is set in the shell or in .env.
 compose() {
-  local extra=()
+  local extra=() files=(-f "$COMPOSE_FILE" -f "$OVERRIDE_FILE")
   [[ "${COMPOSE_CMD[0]}" == "podman-compose" ]] && extra=(--in-pod false)
-  (cd "$SCRIPT_DIR" && "${COMPOSE_CMD[@]}" "${extra[@]}" -p "$PROJECT" -f "$COMPOSE_FILE" -f "$OVERRIDE_FILE" "$@")
+  if [[ -f "$ENV_FILE" ]]; then extra+=(--env-file "$ENV_FILE"); fi
+  if [[ -n "${METASKILLS_REPOS_DIR:-}" ]] || { [[ -f "$ENV_FILE" ]] && grep -Eq '^[[:space:]]*METASKILLS_REPOS_DIR=[^[:space:]]' "$ENV_FILE"; }; then
+    files+=(-f "${SCRIPT_DIR}/docker-compose.repos.yaml")
+  fi
+  (cd "$SCRIPT_DIR" && "${COMPOSE_CMD[@]}" "${extra[@]}" -p "$PROJECT" "${files[@]}" "$@")
 }
 
 db_compose() {

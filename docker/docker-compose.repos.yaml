@@ -1,0 +1,8 @@
+# Optional override: mount a folder of repos at its own absolute host path, read-write.
+# metaskills.sh adds this file only when METASKILLS_REPOS_DIR is set (shell env or ../.env).
+# Registered repos use absolute host paths, and Tier-3 clones from them and may need git metadata,
+# so the mount is read-write. Compose does not expand ~, so use a full path.
+services:
+  metaskills:
+    volumes:
+      - "${METASKILLS_REPOS_DIR}:${METASKILLS_REPOS_DIR}"
