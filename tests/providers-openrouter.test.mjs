@@ -10,7 +10,12 @@ import {
 import { LLM_USAGE_LOG_PATH } from '../lib/paths.mjs';
 
 const CONFIG = {
-  authoring: { models: { judge: 'vendor/model-a', summaries: { model: 'vendor/model-b', effort: 'high' }, tests: 'vendor/no-tools' } },
+  models: {
+    judge: { provider: 'openrouter', model: 'vendor/model-a' },
+    summaries: { provider: 'openrouter', model: 'vendor/model-b', effort: 'high' },
+    tests: { provider: 'openrouter', model: 'vendor/no-tools' },
+    author: { provider: 'openrouter' },
+  },
   providers: { openrouter: { models: [
     { id: 'vendor/model-a', structuredOutputs: true, rates: { input: 1, output: 2, cacheRead: 0.5 } },
     { id: 'vendor/model-b' },
@@ -109,9 +114,9 @@ test('turn: tool_calls parsing, usage and reported cost', async () => {
     { id: 'c2', type: 'function', function: { name: 'read', arguments: '{"p":"a"}' } },
   ] };
   const c = stub(resp({ choices: [{ finish_reason: 'tool_calls', message: msg }] }));
-  const t = await turn({ system: 'S', history: [{ role: 'user', content: 'x' }], tools: [{ name: 'bash', description: 'd', input_schema: { type: 'object' } }] }, { client: c, config: CONFIG, job: 'judge', recordUsage: false });
+  const t = await turn({ system: 'S', history: [{ role: 'user', content: 'x' }], tools: [{ name: 'bash', description: 'd', input_schema: { type: 'object' } }, { name: 'read', input_schema: { type: 'object' } }] }, { client: c, config: CONFIG, job: 'judge', recordUsage: false });
   assert.equal(t.stop, 'tool_use');
-  assert.deepEqual(t.toolCalls, [{ id: 'c1', name: 'bash', input: { cmd: 'ls' } }, { id: 'c2', name: 'read', input: { p: 'a' } }]);
+  assert.deepEqual(t.toolCalls, [{ id: 'c1', name: 'bash', input: { cmd: 'ls' }, runnable: true }, { id: 'c2', name: 'read', input: { p: 'a' }, runnable: true }]);
   assert.deepEqual(t.usage, { input: 600, output: 200, cacheRead: 400, cacheWrite: 0, reasoning: 50 });
   assert.equal(t.costUsd, 0.0123);
   assert.equal(t.costBasis, 'reported');
@@ -134,9 +139,10 @@ test('appendToolResults: assistant as returned, then one tool message per call i
   const tr = { raw, toolCalls: [{ id: 'a', name: 'x', input: {} }, { id: 'b', name: 'y', input: {} }] };
   const h = [{ role: 'user', content: 'q' }];
   const out = appendToolResults(h, tr, [{ id: 'b', content: 'B' }, { id: 'a', content: 'A', isError: true }]);
-  assert.equal(out, h);
-  assert.equal(h[1], raw);
-  assert.deepEqual(h.slice(2), [
+  assert.notEqual(out, h);
+  assert.equal(h.length, 1); // input not mutated
+  assert.equal(out[1], raw);
+  assert.deepEqual(out.slice(2), [
     { role: 'tool', tool_call_id: 'a', content: 'Error: A' },
     { role: 'tool', tool_call_id: 'b', content: 'B' },
   ]);
@@ -171,4 +177,61 @@ test('recordUsage:false writes no row; default writes one', async () => {
   assert.equal(rows().length, n);
   await turn({ history: [{ role: 'user', content: 'x' }] }, { client: stub(), config: CONFIG, job: 'judge' });
   assert.equal(rows().length, n + 1);
+});
+
+test('opts.model / opts.effort win over the job config', async () => {
+  const c = stub(resp({ model: 'vendor/other' }));
+  await chat({ messages: MSGS }, { client: c, config: CONFIG, job: 'judge', model: 'vendor/other', effort: 'low' });
+  assert.equal(c.calls[0].body.model, 'vendor/other');
+  assert.deepEqual(c.calls[0].body.reasoning, { effort: 'low' });
+  const c2 = stub();
+  await turn({ history: [{ role: 'user', content: 'x' }] }, { client: c2, config: {}, model: 'vendor/x', recordUsage: false });
+  assert.equal(c2.calls[0].body.model, 'vendor/x');
+});
+
+test('a job routed to another provider with no opts.model is a typed bad-request, before any request', async () => {
+  const c = stub();
+  await assert.rejects(chat({ messages: MSGS }, { client: c, config: { models: { judge: { provider: 'gemini' } } }, job: 'judge' }), (e) => e instanceof OpenRouterError && e.code === 'bad-request');
+  assert.equal(c.calls.length, 0);
+});
+
+test('turn: malformed JSON arguments are invalid (not input {}); unknown tools and schema violations too; length runs nothing', async () => {
+  const tools = [{ name: 'a', inputSchema: { type: 'object', properties: { n: { type: 'integer' } }, required: ['n'] } }];
+  const tc = (id, name, args) => ({ id, type: 'function', function: { name, arguments: args } });
+  const mk = (fr) => stub(resp({ choices: [{ finish_reason: fr, message: { role: 'assistant', content: null, tool_calls: [
+    tc('ok', 'a', '{"n":1}'), tc('mal', 'a', '{"n":'), tc('bad', 'a', '{"n":"x"}'), tc('unk', 'zzz', '{}'),
+  ] } }] }));
+  const t = await turn({ history: [{ role: 'user', content: 'x' }], tools }, { client: mk('tool_calls'), config: CONFIG, job: 'judge', recordUsage: false });
+  assert.deepEqual(t.toolCalls.map((c) => c.runnable), [true, false, false, false]);
+  assert.match(t.toolCalls[1].invalid, /not valid JSON/);
+  assert.deepEqual(t.toolCalls[1].input, {});
+  const cut = await turn({ history: [{ role: 'user', content: 'x' }], tools }, { client: mk('length'), config: CONFIG, job: 'judge', recordUsage: false });
+  assert.equal(cut.stop, 'max_tokens');
+  assert.ok(cut.toolCalls.every((c) => c.runnable === false));
+});
+
+test('appendToolResults: a missing result becomes an error "Tool was not run." message', () => {
+  const tr = { raw: { role: 'assistant', content: null }, toolCalls: [{ id: 'a', name: 'x', input: {}, runnable: true }] };
+  const out = appendToolResults(Object.freeze([{ role: 'user', content: 'q' }]), tr, []);
+  assert.deepEqual(out.at(-1), { role: 'tool', tool_call_id: 'a', content: 'Error: Tool was not run.' });
+});
+
+test('rows: provider openrouter, costBasis reported with costUsdReported; computed fallback labelled computed; unpriced is null', async () => {
+  const n = rows().length;
+  await chat({ messages: MSGS }, { client: stub(), config: CONFIG, job: 'judge' });
+  const r1 = rows().at(-1);
+  assert.equal(r1.provider, 'openrouter');
+  assert.equal(r1.costBasis, 'reported');
+  assert.equal(r1.costUsdReported, 0.0123);
+  assert.equal('costUsdComputed' in r1, false);
+  const noCost = (model) => resp({ model, usage: { prompt_tokens: 1000, completion_tokens: 200 } });
+  await chat({ messages: MSGS }, { client: stub(noCost('vendor/model-a')), config: CONFIG, job: 'judge' });
+  const r2 = rows().at(-1);
+  assert.equal(r2.costBasis, 'computed');
+  assert.equal(typeof r2.costUsdComputed, 'number');
+  await chat({ messages: MSGS }, { client: stub(noCost('vendor/model-b')), config: CONFIG, job: 'summaries' });
+  const r3 = rows().at(-1);
+  assert.equal(r3.costBasis, 'computed');
+  assert.equal(r3.costUsdComputed, null);
+  assert.equal(rows().length, n + 3);
 });

@@ -194,3 +194,56 @@ test('egress guard blocks a credential-shaped string in the new user content', a
   await assert.rejects(turn({ history: h }, { client, config: CONFIG, recordUsage: false }));
   assert.equal(client.calls.length, 0);
 });
+
+const MSGS = [{ role: 'user', content: 'hi' }];
+
+test('opts.model / opts.effort win over the job config (chat and turn)', async () => {
+  const c1 = stubClient(reply({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] }));
+  await legacy.chatCompletion({ messages: MSGS }, { client: c1, config: CONFIG, job: 'agent', model: 'claude-haiku-5-5', effort: 'high' });
+  assert.equal(c1.calls[0].body.model, 'claude-haiku-5-5');
+  assert.equal(c1.calls[0].body.output_config.effort, 'high');
+  const c2 = stubClient();
+  await turn({ history: HISTORY, tools: TOOLS }, { client: c2, config: CONFIG, model: 'claude-opus-5-5', effort: 'max', recordUsage: false });
+  assert.equal(c2.calls[0].body.model, 'claude-opus-5-5');
+  assert.equal(c2.calls[0].body.output_config.effort, 'max');
+});
+
+test('model comes from models.<job> (new shape) over the legacy keys', async () => {
+  const c = stubClient();
+  const cfg = { ...CONFIG, models: { agent: { provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } } };
+  await turn({ history: HISTORY, tools: TOOLS }, { client: c, config: cfg, recordUsage: false });
+  assert.equal(c.calls[0].body.model, 'claude-haiku-5-5');
+  assert.equal(c.calls[0].body.output_config.effort, 'low');
+});
+
+test('a job routed to another provider with no opts.model is a typed bad-request, before any request', async () => {
+  const c = stubClient();
+  const cfg = { models: { agent: { provider: 'gemini' }, judge: { provider: 'openrouter' } } };
+  await assert.rejects(turn({ history: HISTORY }, { client: c, config: cfg }), (e) => e instanceof AnthropicApiError && e.code === 'bad-request');
+  await assert.rejects(legacy.chatCompletion({ messages: MSGS }, { client: c, config: cfg, job: 'judge' }), (e) => e.code === 'bad-request');
+  assert.equal(c.calls.length, 0);
+});
+
+test('chat maps SDK errors to typed errors too', async () => {
+  for (const [status, code] of [[401, 'auth'], [429, 'rate-limit'], [400, 'bad-request'], [529, 'overloaded']]) {
+    const err = Object.assign(new Error('x'), { status });
+    await assert.rejects(legacy.chatCompletion({ messages: MSGS }, { client: stubClient(reply(), err), config: CONFIG }), (e) => e instanceof AnthropicApiError && e.code === code);
+  }
+});
+
+test('appendToolResults never mutates its input and marks a missing result is_error "Tool was not run."', async () => {
+  const t = await turn({ history: HISTORY, tools: TOOLS }, { client: stubClient(), config: CONFIG, recordUsage: false });
+  const h = Object.freeze([...HISTORY]);
+  const out = appendToolResults(h, t, [{ id: 'tu_1', content: 'ok' }]);
+  assert.equal(h.length, 1);
+  const blocks = out.at(-1).content;
+  assert.deepEqual(blocks[1], { type: 'tool_result', tool_use_id: 'tu_2', content: 'Tool was not run.', is_error: true });
+});
+
+test('turn row: canonical provider id and costBasis computed', async () => {
+  await turn({ history: HISTORY, tools: TOOLS }, { client: stubClient(), config: CONFIG });
+  const rows = readFileSync(LLM_USAGE_LOG_PATH, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const row = rows.at(-1);
+  assert.equal(row.provider, 'anthropic');
+  assert.equal(row.costBasis, 'computed');
+});

@@ -84,7 +84,7 @@ test('json_schema: schema goes in output_config.format and text is returned unto
   assert.deepEqual(client.calls[0].output_config.format, { type: 'json_schema', schema });
   assert.ok(!client.calls[0].system.includes('Respond with a single JSON object'));
   assert.equal(res.choices[0].message.content, '{"ok":true}');
-  assert.equal(res._provider, 'api');
+  assert.equal(res._provider, 'anthropic');
 });
 
 test('json_object fallback: instruction in the prompt, no format, JSON extracted from prose', async () => {
@@ -110,10 +110,11 @@ test('max_tokens stop maps to finish_reason length', async () => {
   assert.equal(res.choices[0].finish_reason, 'length');
 });
 
-test('usage row: provider api, cache tokens, computed cost', async () => {
+test('usage row: provider anthropic, cache tokens, computed cost', async () => {
   await chatCompletion({ messages: MSGS }, { client: stubClient(), config: CONFIG, candidateId: 'c-1' });
   const row = lastUsageRow();
-  assert.equal(row.provider, 'api');
+  assert.equal(row.provider, 'anthropic');
+  assert.equal(row.costBasis, 'computed');
   assert.equal(row.model, 'claude-opus-5-5');
   assert.equal(row.usage.cache_read_input_tokens, 4000);
   assert.equal(row.usage.cache_creation_input_tokens, 500);
@@ -125,7 +126,7 @@ test('usage row: provider api, cache tokens, computed cost', async () => {
 });
 
 test('unpriced model logs null cost, never 0', async () => {
-  await chatCompletion({ messages: MSGS }, { client: stubClient(reply({ model: 'claude-haiku-5-5' })), config: CONFIG });
+  await chatCompletion({ messages: MSGS }, { client: stubClient(reply({ model: 'claude-unpriced-9' })), config: CONFIG });
   assert.equal(lastUsageRow().costUsdComputed, null);
 });
 

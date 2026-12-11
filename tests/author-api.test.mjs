@@ -112,3 +112,25 @@ test('the api harness has a static model list and needs no binary', () => {
   assert.deepEqual(API_MODELS.map((m) => m.id), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
   assert.equal(harnessAvailable('api'), true);
 });
+
+test('resolveProvider(config, job) follows models.<job>.provider to the adapter chat', async () => {
+  const gem = (await import('../lib/providers/gemini.mjs')).chat;
+  const or = (await import('../lib/providers/openrouter.mjs')).chat;
+  const cfg = { models: { judge: { provider: 'gemini' }, summaries: { provider: 'openrouter', model: 'vendor/m' } } };
+  assert.equal(await resolveProvider(cfg, 'judge'), gem);
+  assert.equal(await resolveProvider(cfg, 'summaries'), or);
+  assert.equal(await resolveProvider(cfg, 'author'), apiChat); // unconfigured jobs default to anthropic
+  assert.equal(await resolveProvider(cfg), apiChat); // job defaults to author
+  assert.equal(await resolveProvider({ models: { author: { provider: 'api' } } }), apiChat); // alias
+});
+
+test('a stubbed Gemini client receives the single-shot call routed by resolveProvider', async () => {
+  const cfg = { models: { tests: { provider: 'gemini', model: 'gemini-4-neon' } } };
+  const chat = await resolveProvider(cfg, 'tests');
+  const calls = [];
+  const client = { interactions: { create: async (b) => { calls.push(b); return { status: 'completed', model: 'gemini-4-neon', output_text: '{}', steps: [], usage: {} }; } } };
+  const schema = { type: 'object' };
+  await chat({ messages: [{ role: 'user', content: 'x' }], responseFormat: { type: 'json_schema', schema } }, { config: cfg, job: 'tests', client, recordUsage: false });
+  assert.equal(calls[0].model, 'gemini-4-neon');
+  assert.deepEqual(calls[0].response_format.schema, schema);
+});

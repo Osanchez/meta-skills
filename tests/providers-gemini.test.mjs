@@ -10,7 +10,8 @@ import {
 } from '../lib/providers/gemini.mjs';
 import { LLM_USAGE_LOG_PATH } from '../lib/paths.mjs';
 
-const CONFIG = { authoring: { models: { judge: { model: 'gemini-4-neon', effort: 'max' }, summaries: 'gemini-3.5-flash-lite' } } };
+const G = (model, effort) => ({ provider: 'gemini', ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+const CONFIG = { models: { author: G(), agent: G(), judge: G('gemini-4-neon', 'max'), summaries: G('gemini-3.5-flash-lite') } };
 
 function stubClient(interaction) {
   const calls = [];
@@ -80,7 +81,7 @@ test('turn: tool declaration and function_call parsing', async () => {
   assert.deepEqual(b.tools, [{ type: 'function', name: 'read_file', description: 'Read a file', parameters: tools[0].parameters }]);
   assert.equal(b.generation_config.max_output_tokens, 500);
   assert.equal(t.stop, 'tool_use');
-  assert.deepEqual(t.toolCalls, [{ id: 'c1', name: 'read_file', input: { path: 'a.md' } }]);
+  assert.deepEqual(t.toolCalls, [{ id: 'c1', name: 'read_file', input: { path: 'a.md' }, runnable: true }]);
   assert.deepEqual(t.usage, { input: 600, output: 200, cacheRead: 400, cacheWrite: 0, reasoning: 300 });
   assert.equal(t.costBasis, 'computed');
 });
@@ -108,7 +109,6 @@ test('turn: parallel calls and signature round trip through appendToolResults', 
   assert.equal(client.calls[1].input[1].signature, 'sig-t');
   assert.equal(t2.stop, 'end');
   assert.equal(t2.text, 'finished');
-  assert.throws(() => appendToolResults(h0, t1, [{ id: 'c1', content: 'x' }]), (e) => e.code === 'bad-request');
 });
 
 test('turn: max output maps to max_tokens', async () => {
@@ -142,4 +142,53 @@ test('recordUsage:false writes no usage row', async () => {
   const before = rows().length;
   await turn({ history: [userStep('go')] }, { client: stubClient(done()), config: CONFIG, recordUsage: false });
   assert.equal(rows().length, before);
+});
+
+test('opts.model / opts.effort win over the job config', async () => {
+  const client = stubClient(done());
+  await chat({ messages: MSGS }, { client, config: CONFIG, job: 'judge', model: 'gemini-3.5-flash-lite', effort: 'low' });
+  assert.equal(client.calls[0].model, 'gemini-3.5-flash-lite');
+  assert.equal(client.calls[0].generation_config.thinking_level, 'low');
+  const c2 = stubClient(done());
+  await turn({ history: [userStep('go')] }, { client: c2, config: {}, job: 'agent', model: 'gemini-4-hydrogen', recordUsage: false });
+  assert.equal(c2.calls[0].model, 'gemini-4-hydrogen');
+});
+
+test('a job routed to another provider with no opts.model is a typed bad-request, before any request', async () => {
+  const client = stubClient(done());
+  await assert.rejects(chat({ messages: MSGS }, { client, config: { models: { judge: { provider: 'anthropic' } } }, job: 'judge' }), (e) => e instanceof GeminiApiError && e.code === 'bad-request');
+  assert.equal(client.calls.length, 0);
+});
+
+test('turn: every toolCall is runnable or invalid; bad input and unknown tools are invalid; max_tokens runs nothing', async () => {
+  const tools = [{ name: 'a', inputSchema: { type: 'object', properties: { n: { type: 'integer' } }, required: ['n'], additionalProperties: false } }];
+  const steps = [
+    { type: 'function_call', id: 'ok', name: 'a', arguments: { n: 1 } },
+    { type: 'function_call', id: 'bad', name: 'a', arguments: { n: 'x' } },
+    { type: 'function_call', id: 'unk', name: 'zzz', arguments: {} },
+  ];
+  const t = await turn({ history: [userStep('go')], tools }, { client: stubClient(done({ status: 'requires_action', steps })), config: CONFIG, recordUsage: false });
+  assert.deepEqual(t.toolCalls.map((c) => c.runnable), [true, false, false]);
+  assert.match(t.toolCalls[1].invalid, /integer/);
+  assert.match(t.toolCalls[2].invalid, /unknown tool/);
+  const cut = await turn({ history: [userStep('go')], tools }, { client: stubClient(done({ status: 'incomplete', steps })), config: CONFIG, recordUsage: false });
+  assert.equal(cut.stop, 'max_tokens');
+  assert.ok(cut.toolCalls.every((c) => c.runnable === false && c.invalid));
+});
+
+test('appendToolResults: never mutates its input; a missing result becomes an is_error "Tool was not run." step', () => {
+  const h0 = Object.freeze([userStep('go')]);
+  const tr = { raw: [{ type: 'function_call', id: 'c1', name: 'a', arguments: {} }], toolCalls: [{ id: 'c1', name: 'a', input: {}, runnable: true }] };
+  const out = appendToolResults(h0, tr, []);
+  assert.equal(h0.length, 1);
+  assert.deepEqual(out.at(-1), { type: 'function_result', name: 'a', call_id: 'c1', result: [{ type: 'text', text: 'Tool was not run.' }], is_error: true });
+});
+
+test('chat writes a row with the canonical provider id and a costBasis matching its cost field', async () => {
+  await chat({ messages: MSGS }, { client: stubClient(done()), config: CONFIG, job: 'judge' });
+  const row = lastRow();
+  assert.equal(row.provider, 'gemini');
+  assert.equal(row.costBasis, 'computed');
+  assert.equal(typeof row.costUsdComputed, 'number');
+  assert.equal('costUsdReported' in row, false);
 });
