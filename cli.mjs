@@ -5,6 +5,7 @@
  */
 
 import { getConfig } from './lib/config.mjs';
+import { resolveJob, describeRunner } from './lib/providers/registry.mjs';
 import { readNdjson } from './lib/store.mjs';
 import { DROPPED_LOG_PATH, LIBRARY_ROOT, APP_ROOT } from './lib/paths.mjs';
 import { listSessions, currentBackendName } from './lib/session-store/index.mjs';
@@ -77,7 +78,10 @@ async function cmdStatus() {
   const dropped = readNdjson(DROPPED_LOG_PATH);
   console.log(`dropped entries: ${dropped.length}`);
 
-  console.log(`authoring harness: ${config.authoring?.provider ?? 'claude-code'}`);
+  {
+    const job = resolveJob('author', config);
+    console.log(`authoring provider: ${describeRunner(job.provider, job.model).label}${job.model ? ` (${job.model})` : ''}`);
+  }
 }
 
 function settingsFlag(argv) {

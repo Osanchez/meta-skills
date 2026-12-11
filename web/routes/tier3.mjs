@@ -15,6 +15,10 @@ import { planContractRun } from '../../bench/run-contract-lift.mjs';
 import { librarySkills, routingPrompts, ROUTING_OWNER } from '../../bench/run-routing.mjs';
 import { readRoutingResult } from '../../bench/lib/routing-result.mjs';
 import { queueEventSinks } from './eval-queue.mjs';
+import { describeRunner } from '../../lib/providers/registry.mjs';
+
+/** How a runner bills, from the registry: credits (legacy Kiro) or tokens and dollars. */
+const billedIn = (harness) => (describeRunner(harness).billing === 'credits' ? 'credits' : 'tokens and dollars');
 
 const KINDS = new Set(['lift', 'regression', 'contract']);
 
@@ -81,7 +85,7 @@ export function registerTier3Routes(router, { sseHub }) {
       sendJson(res, 200, {
         confirmed: false, kind: 'routing', harness, runs, skills: skills.length, prompts, trials,
         warning: `This installs all ${library.length} skills and runs ${prompts} trigger prompt(s) from ${skills.length} skill(s) ${runs} time(s) each. That is `
-          + `${trials} live agent invocation(s) via ${harness}, billed in ${harness === 'kiro-cli' ? 'credits' : 'tokens and dollars'}. `
+          + `${trials} live agent invocation(s) via ${harness}, billed in ${billedIn(harness)}. `
           + 'Each prompt runs to the end, and outside systems are replaced by stand-ins.',
         estimate: { cost: projectRunCost({ skill: ROUTING_OWNER, kind: 'routing', trials }) },
       });
@@ -145,7 +149,8 @@ export function registerTier3Routes(router, { sseHub }) {
       const trials = kind === 'contract' ? contractPlan.trials : runs * 2 * Math.max(cases ?? 0, kind === 'lift' ? 1 : 0);
       const estimate = {
         harness,
-        spendUnit: harness === 'kiro-cli' ? 'credits' : 'dollars',
+        spendUnit: describeRunner(harness).billing === 'credits' ? 'credits' : 'dollars',
+        harnessLabel: describeRunner(harness).label,
         runsPerCondition: runs,
         conditions: ['skill (only this skill installed)', 'noskill (no skills installed)'],
         cases,
@@ -167,13 +172,13 @@ export function registerTier3Routes(router, { sseHub }) {
       const warning = kind === 'contract'
         ? `This runs each of the ${contractPlan.cases} contract case(s) of "${name}" with and without the skill (${runs} per condition), `
           + `and each of its ${contractPlan.triggerPrompts} trigger prompt(s) ${runs} time(s) with the skill. That is ${trials} live agent run(s) via ${harness}, `
-          + `billed in ${harness === 'kiro-cli' ? 'credits' : 'tokens and dollars'}. Outside systems are stand-ins: nothing reaches git remotes, GitHub or Jira.`
+          + `billed in ${billedIn(harness)}. Outside systems are stand-ins: nothing reaches git remotes, GitHub or Jira.`
 
         : kind === 'lift'
         ? `This makes ${trials} live agent run(s) (${runs} with the skill and ${runs} without) against "${name}" `
-          + `via ${harness}, billed in ${harness === 'kiro-cli' ? 'credits' : 'tokens and dollars'}.`
+          + `via ${harness}, billed in ${billedIn(harness)}.`
         : `This runs "${name}" against ${foreignProbes} test(s) written for other work, to see if it makes them worse. That is `
-          + `${trials} live agent run(s) via ${harness}, billed in ${harness === 'kiro-cli' ? 'credits' : 'tokens and dollars'}.`;
+          + `${trials} live agent run(s) via ${harness}, billed in ${billedIn(harness)}.`;
       // What the confirm dialog needs in order to ask the right question: a cap when this submit
       // would START the loop, and nothing but a "joins the line" note when one is already capped
       // and draining. Asking for a second cap over a running batch would imply two budgets.

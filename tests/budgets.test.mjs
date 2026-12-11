@@ -39,8 +39,9 @@ test('each harness is tracked in its own unit against its own budget, this calen
 
   assert.deepEqual([byH['claude-code'].unit, byH['claude-code'].spent, byH['claude-code'].percent, byH['claude-code'].over], ['usd', 9, 90, false]);
   assert.deepEqual([byH['kiro-cli'].unit, byH['kiro-cli'].spent, byH['kiro-cli'].over, byH['kiro-cli'].unknownCalls], ['credits', 12.5, true, 1]);
-  assert.deepEqual(Object.keys(byH).sort(), ['api', 'claude-code', 'kiro-cli'], 'one budget per supported harness');
-  assert.deepEqual([byH.api.unit, byH.api.spent], ['usd', 0], 'api is tracked in dollars, in its own unit');
+  assert.deepEqual(Object.keys(byH).sort(), ['anthropic', 'claude-code', 'gemini', 'kiro-cli', 'openrouter'], 'one budget per registry provider plus the two legacy rows');
+  assert.deepEqual([byH.anthropic.unit, byH.anthropic.spent], ['usd', 0], 'anthropic is tracked in dollars, in its own unit');
+  assert.deepEqual([byH['claude-code'].legacy, byH['kiro-cli'].legacy, byH.gemini.legacy], [true, true, false]);
 });
 
 test('a call with no reported cost is estimated from the rates, and no budget means no percentage', (t) => {

@@ -15,7 +15,8 @@ import { join } from 'node:path';
 import { REPO_ROOT, BENCH_RESULTS_DIR } from '../../lib/paths.mjs';
 import { discoverContract } from './discover.mjs';
 import { contractHash } from './contract.mjs';
-import { scoreVerdict } from '../../lib/skill-eval.mjs';
+import { scoreVerdict, groupOf } from '../../lib/skill-eval.mjs';
+import { PROVIDERS } from '../../lib/providers/registry.mjs';
 import { diffInterval } from '../../lib/stats.mjs';
 
 const CONSISTENCY_K = 3;
@@ -32,9 +33,9 @@ function readRuns(dir) {
 }
 
 /** The runs of the newest session in a group, across both arms, and how many older ones were left out. */
-function newestSession(groupDir, conds) {
+function newestSession(groupDir, conds, match = null) {
   const all = conds.flatMap((c) => readRuns(join(groupDir, c)).map((r) => ({ ...r, condition: r.condition ?? c })))
-    .filter((r) => r.agentRan !== false);
+    .filter((r) => r.agentRan !== false && (!match || match(r)));
   const evalId = all.map((r) => r.evalId).filter(Boolean).sort().at(-1) ?? null;
   const current = all.filter((r) => r.evalId === evalId);
   return { runs: current, evalId, ignored: all.length - current.length };
@@ -80,29 +81,68 @@ function arm(runs) {
  * @returns {null | { cases, triggers, summary, current: { contractSha } }}
  *   null when the skill has never had a contract lift run.
  */
-const HARNESS_DIRS = ['claude-code', 'kiro-cli'];
+/** The retired fixed dirs, still read for history. They are never the headline. */
+const LEGACY_DIRS = ['claude-code', 'kiro-cli'];
+/** Results dirs for registry providers: `contract/<provider>/` (`api` is the pre-rename name of anthropic). */
+const REGISTRY_DIRS = [...Object.keys(PROVIDERS), 'api'];
+const KNOWN_DIRS = [...REGISTRY_DIRS, ...LEGACY_DIRS];
+
+/** Every (provider, model, loopVersion) group that has a run under a results dir. The dir name stands
+ *  in for the harness stamp on a run that carries none. */
+function groupsIn(root, dirName) {
+  const keys = new Map();
+  for (const group of readdirSync(root)) {
+    for (const cond of ['noskill', 'skill']) {
+      for (const r of readRuns(join(root, group, cond))) {
+        if (r.agentRan === false) continue;
+        const g = groupOf({ ...r, harness: r.harness ?? dirName });
+        keys.set(g.key, g);
+      }
+    }
+  }
+  return keys;
+}
 
 /**
- * Per harness, never pooled: `{ ...headline, byHarness: { 'claude-code': r, 'kiro-cli': r } }`. The
- * headline is claude-code's when it has one, else the other harness's — and says which (`harness`).
+ * Per group, never pooled: `{ ...headline, byHarness: { '<provider>|<model>|<loopVersion>': r, 'claude-code': r, ... } }`.
+ * A registry provider's runs live under `contract/<provider>/` and are split by (provider, model,
+ * loopVersion); the legacy `claude-code` / `kiro-cli` dirs and a pre-split layout are read for history
+ * under their own keys. The headline is the first registry group (newest evalId first) and says which
+ * (`harness`, `group`). Legacy and unknown groups are never the headline while a registry group
+ * exists; with none, the headline falls back to claude-code, then kiro-cli, then unknown, with
+ * `headlineIsLegacy: true`.
  */
 export function readContractResult(skill, opts = {}) {
   const resultsRoot = opts.resultsRoot ?? BENCH_RESULTS_DIR;
   const root = join(resultsRoot, `skill-${skill}`, 'contract');
   if (!existsSync(root)) return null;
   const byHarness = {};
-  for (const h of HARNESS_DIRS) {
+  for (const h of LEGACY_DIRS) {
     const r = readContractRoot(skill, join(root, h), opts);
-    if (r) byHarness[h] = { ...r, harness: h };
+    if (r) byHarness[h] = { ...r, harness: h, group: groupOf({ harness: h }) };
+  }
+  for (const dirName of REGISTRY_DIRS) {
+    const dir = join(root, dirName);
+    if (!existsSync(dir)) continue;
+    for (const [key, g] of [...groupsIn(dir, dirName)].sort(([a], [b]) => a.localeCompare(b))) {
+      const r = readContractRoot(skill, dir, opts, [], (run) => groupOf({ ...run, harness: run.harness ?? dirName }).key === key);
+      if (r) byHarness[key] = { ...r, harness: g.provider, group: g };
+    }
   }
   // A layout from before results were split by harness: read as one, labelled unknown.
-  const legacy = readdirSync(root).some((d) => !HARNESS_DIRS.includes(d)) ? readContractRoot(skill, root, opts, HARNESS_DIRS) : null;
-  if (legacy) byHarness.unknown = { ...legacy, harness: null };
-  const headline = byHarness['claude-code'] ?? byHarness['kiro-cli'] ?? byHarness.unknown ?? null;
-  return headline ? { ...headline, byHarness } : null;
+  const legacy = readdirSync(root).some((d) => !KNOWN_DIRS.includes(d)) ? readContractRoot(skill, root, opts, KNOWN_DIRS) : null;
+  if (legacy) byHarness.unknown = { ...legacy, harness: null, group: groupOf({}) };
+  const newest = (r) => [...r.cases.map((c) => c.evalId), ...r.triggers.map((t) => t.evalId)].filter(Boolean).sort().at(-1) ?? '';
+  const registryKeys = Object.keys(byHarness).filter((k) => byHarness[k].group?.headlineEligible)
+    .sort((a, b) => newest(byHarness[b]).localeCompare(newest(byHarness[a])) || a.localeCompare(b));
+  const headlineIsLegacy = registryKeys.length === 0;
+  const headline = headlineIsLegacy
+    ? (byHarness['claude-code'] ?? byHarness['kiro-cli'] ?? byHarness.unknown ?? null)
+    : byHarness[registryKeys[0]];
+  return headline ? { ...headline, headlineIsLegacy, byHarness } : null;
 }
 
-function readContractRoot(skill, root, { skillsDir = join(REPO_ROOT, '.ai-shared', 'skills'), skillSha = null } = {}, skipDirs = []) {
+function readContractRoot(skill, root, { skillsDir = join(REPO_ROOT, '.ai-shared', 'skills'), skillSha = null } = {}, skipDirs = [], match = null) {
   if (!existsSync(root)) return null;
   const { contract } = discoverContract(join(skillsDir, skill));
   const currentContractSha = contract ? contractHash(contract) : null;
@@ -113,7 +153,7 @@ function readContractRoot(skill, root, { skillsDir = join(REPO_ROOT, '.ai-shared
     if (skipDirs.includes(group)) continue;
     const dir = join(root, group);
     if (group.startsWith('_trigger__')) {
-      const { runs, evalId, ignored } = newestSession(dir, ['skill']);
+      const { runs, evalId, ignored } = newestSession(dir, ['skill'], match);
       if (!runs.length) continue;
       const first = runs[0];
       const loads = runs.filter((r) => r.loaded === true).length;
@@ -125,7 +165,7 @@ function readContractRoot(skill, root, { skillsDir = join(REPO_ROOT, '.ai-shared
       });
       continue;
     }
-    const { runs, evalId, ignored } = newestSession(dir, ['noskill', 'skill']);
+    const { runs, evalId, ignored } = newestSession(dir, ['noskill', 'skill'], match);
     if (!runs.length) continue;
     const noskill = arm(runs.filter((r) => r.condition === 'noskill'));
     const withSkill = arm(runs.filter((r) => r.condition === 'skill'));

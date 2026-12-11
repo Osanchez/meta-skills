@@ -15,6 +15,13 @@ import { skillOwnership } from '../../lib/skill-ownership.mjs';
 import { frontmatterField, fmScalar } from './skills.mjs';
 import * as preAuthorModule from '../../lib/pre-author-gates.mjs';
 import { checkSkillName, skillNameRules } from '../../tooling/skill-name.mjs';
+import { resolveJob, describeRunner } from '../../lib/providers/registry.mjs';
+
+/** The provider that runs a job, from the registry: its id and a display label. */
+function runnerFor(job, config) {
+  const r = resolveJob(job, config);
+  return { provider: r.provider, providerLabel: describeRunner(r.provider, r.model).label, model: r.model };
+}
 
 /** A name a person typed is checked before anything is created — the same rule the library and the
  *  candidate gates apply, so a name refused later is never accepted here first. */
@@ -619,7 +626,7 @@ export function registerCandidateRoutes(router, { sseHub }) {
     sseHub?.begin(topic);
     sseHub?.publish(topic, 'started', {
       kind: 'chat', startedAt: new Date().toISOString(), timeoutMs: requestTimeoutMs(config),
-      provider: config.authoring?.provider || 'claude-code', message,
+      ...runnerFor('chat', config), message,
     });
 
     (async () => {
@@ -750,7 +757,7 @@ export function registerCandidateRoutes(router, { sseHub }) {
     // sends nothing more has been lost rather than slow.
     sseHub?.publish(topic, 'started', {
       kind: 'autofix', startedAt: new Date().toISOString(), timeoutMs: requestTimeoutMs(config),
-      provider: config.authoring?.provider || 'claude-code',
+      ...runnerFor('autofix', config),
     });
     sseHub?.publish(topic, 'phase', { phase: 'authoring', detail: 'Revising the skill against the failing checks…' });
 

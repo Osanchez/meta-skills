@@ -32,11 +32,11 @@ const cliRow = (usd) => ({ ts: '2026-12-03T00:00:00.000Z', provider: 'claude-cod
 const kiroRow = { ts: '2026-12-03T00:00:00.000Z', provider: 'kiro-cli', creditsUsed: 500 };
 const trial = (usd) => ({ event: 'trial', evalId: 'e1', ts: '2026-12-04T00:00:00.000Z', usage: { costUsd: usd } });
 
-test('costBasisOf counts costUsdComputed as computed dollars; BUDGETS has an api row', () => {
+test('costBasisOf counts costUsdComputed as computed dollars; BUDGETS has an anthropic row and a legacy api row reads into it', () => {
   assert.deepEqual(costBasisOf(apiRow(1.5), {}), { basis: 'computed', usd: 1.5 });
-  assert.ok(BUDGETS.some((b) => b.harness === 'api'));
+  assert.ok(BUDGETS.some((b) => b.harness === 'anthropic'));
   const rows = monthlyBudgets([apiRow(2), apiRow(1)], { budgets: { api: { monthlyUsd: 10 } } }, NOW);
-  const api = rows.find((r) => r.harness === 'api');
+  const api = rows.find((r) => r.harness === 'anthropic');
   assert.equal(api.spent, 3);
   assert.equal(api.percent, 30);
 });
