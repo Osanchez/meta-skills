@@ -1,7 +1,8 @@
 #!/bin/bash
 # metaskills.sh — run the meta-skills command center (web UI + API) in one container.
 #
-# Wraps docker-compose.yaml in this directory. Per-machine settings (GH_TOKEN,
+# Wraps docker-compose.yaml plus the per-engine override (docker-compose.<engine>.yaml).
+# Engine: ENGINE=docker|podman; unset means podman if installed, else docker. Per-machine settings (GH_TOKEN,
 # METASKILLS_PORT) come from ../.env — copy ../.env.example first.
 #
 # Usage:
@@ -13,7 +14,7 @@
 #   ./metaskills.sh rebuild     force image rebuild (--no-cache) and recreate
 #   ./metaskills.sh open        open the UI in a browser
 #   ./metaskills.sh config      rendered compose config
-#   ./metaskills.sh doctor      preflight: podman, .env present, port free
+#   ./metaskills.sh doctor      preflight: engine, .env, ANTHROPIC_API_KEY set/unset, port free
 #   ./metaskills.sh db:up       start DynamoDB Local (docker-compose.dynamodb.yaml)
 #   ./metaskills.sh db:down     stop it
 #   ./metaskills.sh db:status   verify from the HOST — the image has no shell for an in-container healthcheck
@@ -30,34 +31,55 @@ COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yaml"
 DB_COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.dynamodb.yaml"
 PROJECT="metaskills-hub"
 DB_PROJECT="metaskills-db"
-COMPOSE="${COMPOSE:-podman-compose}"
-ENGINE="${ENGINE:-podman}"
+# Engine: ENGINE env wins; otherwise podman if present, else docker.
+if [[ -z "${ENGINE:-}" ]]; then
+  if command -v podman >/dev/null 2>&1; then ENGINE=podman; else ENGINE=docker; fi
+fi
+case "$ENGINE" in
+  docker) COMPOSE_CMD=(docker compose) ;;
+  podman)
+    if command -v podman-compose >/dev/null 2>&1; then COMPOSE_CMD=(podman-compose); else COMPOSE_CMD=(podman compose); fi ;;
+  *) echo "unknown ENGINE '$ENGINE' (use docker or podman)" >&2; exit 2 ;;
+esac
+# COMPOSE env, if set, replaces the command (word-split on purpose).
+if [[ -n "${COMPOSE:-}" ]]; then read -r -a COMPOSE_CMD <<<"$COMPOSE"; fi
+OVERRIDE_FILE="${SCRIPT_DIR}/docker-compose.${ENGINE}.yaml"
 ENV_FILE="${SCRIPT_DIR}/../.env"
 PORT="${METASKILLS_PORT:-8095}"
 DYNAMODB_PORT="${DYNAMODB_PORT:-8000}"
 
+# podman-compose 1.6.0 wraps every service in a pod by default, which conflicts with
+# userns_mode: keep-id ("--userns and --pod cannot be set together"), so it needs --in-pod false.
+# `docker compose` and the `podman compose` wrapper do not take that flag.
 compose() {
-  # --in-pod false: podman-compose 1.6.0 defaults to wrapping every service in a pod, which
-  # conflicts outright with userns_mode: keep-id in docker-compose.yaml ("--userns and --pod
-  # cannot be set together") — discovered the hard way verifying this script. keep-id is what
-  # makes the approve action's git writes land owned by YOU instead of a mapped stranger uid,
-  # so this flag isn't optional.
-  (cd "$SCRIPT_DIR" && "$COMPOSE" --in-pod false -p "$PROJECT" -f "$COMPOSE_FILE" "$@")
+  local extra=()
+  [[ "${COMPOSE_CMD[0]}" == "podman-compose" ]] && extra=(--in-pod false)
+  (cd "$SCRIPT_DIR" && "${COMPOSE_CMD[@]}" "${extra[@]}" -p "$PROJECT" -f "$COMPOSE_FILE" -f "$OVERRIDE_FILE" "$@")
 }
 
 db_compose() {
-  (cd "$SCRIPT_DIR" && "$COMPOSE" --in-pod false -p "$DB_PROJECT" -f "$DB_COMPOSE_FILE" "$@")
+  local extra=()
+  [[ "${COMPOSE_CMD[0]}" == "podman-compose" ]] && extra=(--in-pod false)
+  (cd "$SCRIPT_DIR" && "${COMPOSE_CMD[@]}" "${extra[@]}" -p "$DB_PROJECT" -f "$DB_COMPOSE_FILE" "$@")
 }
 
 cmd_doctor() {
   echo "engine: $ENGINE"
   command -v "$ENGINE" >/dev/null 2>&1 && echo "  ✓ $ENGINE found" || echo "  ✗ $ENGINE not found on PATH"
-  command -v "$COMPOSE" >/dev/null 2>&1 && echo "  ✓ $COMPOSE found" || echo "  ✗ $COMPOSE not found on PATH"
+  command -v "${COMPOSE_CMD[0]}" >/dev/null 2>&1 && echo "  ✓ ${COMPOSE_CMD[*]} found" || echo "  ✗ ${COMPOSE_CMD[0]} not found on PATH"
+  [[ -f "$OVERRIDE_FILE" ]] && echo "  ✓ override $(basename "$OVERRIDE_FILE")" || echo "  ✗ override $OVERRIDE_FILE missing"
 
   if [[ -f "$ENV_FILE" ]]; then
     echo "  ✓ ${ENV_FILE} exists"
   else
     echo "  ⚠ ${ENV_FILE} missing — cp ../.env.example ../.env (authoring/delivery stay disabled without it)"
+  fi
+
+  # Set/unset only, never the value. Checks the shell env and an uncommented, non-empty line in .env.
+  if [[ -n "${ANTHROPIC_API_KEY:-}" ]] || { [[ -f "$ENV_FILE" ]] && grep -Eq '^[[:space:]]*ANTHROPIC_API_KEY=[^[:space:]]' "$ENV_FILE"; }; then
+    echo "  ✓ ANTHROPIC_API_KEY set"
+  else
+    echo "  ⚠ ANTHROPIC_API_KEY unset — API authoring is unavailable"
   fi
 
   if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -q ":${PORT} "; then

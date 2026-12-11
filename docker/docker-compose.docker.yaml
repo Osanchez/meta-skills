@@ -1,0 +1,12 @@
+# Docker override: run as your host uid:gid so files written to the bind mount stay yours.
+# Set METASKILLS_UID / METASKILLS_GID in ../.env (`id -u`, `id -g`); both default to 1000.
+services:
+  metaskills:
+    user: "${METASKILLS_UID:-1000}:${METASKILLS_GID:-1000}"
+    environment:
+      HOME: /home/metaskills
+    volumes:
+      - metaskills-home:/home/metaskills
+
+volumes:
+  metaskills-home: {}

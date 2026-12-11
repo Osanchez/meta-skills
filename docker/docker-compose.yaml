@@ -1,15 +1,22 @@
-# Meta-Skills Command Center — the container deployment path.
+# Meta-Skills Command Center — the container deployment path (engine-neutral base).
 # Usage: cd docker && ./metaskills.sh up   (see ./metaskills.sh help)
 #
-# Mounts this checkout at /app. The skill library defaults to /app/library (run
-# `npm run library:init` on the host first). To use a library elsewhere, add a volume for it
-# below and set METASKILLS_LIBRARY_ROOT to its path INSIDE the container.
+# Engine-specific settings live in an override file that metaskills.sh adds for you:
+#   docker-compose.docker.yaml   uid:gid, HOME and a named HOME volume
+#   docker-compose.podman.yaml   userns_mode: keep-id
+# To run compose by hand: docker compose -f docker-compose.yaml -f docker-compose.<engine>.yaml up -d
 #
-# Only this checkout is mounted, not your whole home folder, so repos outside it are invisible to
-# the container. The host-native path (metaskills.service) sees every repo on the machine.
+# Same-path mount: this checkout is mounted at ${METASKILLS_APP_DIR} INSIDE the container, and the
+# working dir is that path. Registered repos and --add-dir use absolute host paths, so set
+# METASKILLS_APP_DIR in ../.env to this checkout's absolute host path (compose does not expand ~).
+# Default /app works for the hub alone but not for host-path references.
 #
-# userns_mode: keep-id maps your host uid into the container, so files it writes (state/, git
-# commits in the library) stay owned by you. Do not also set `user:`.
+# The skill library defaults to <app dir>/library (run `npm run library:init` on the host first).
+# To use a library elsewhere, add a volume for it below and set METASKILLS_LIBRARY_ROOT to its path
+# INSIDE the container.
+#
+# Only this checkout (and any volume you add) is mounted, not your home folder. No ~/.claude and no
+# credentials file are mounted; the API key arrives through ../.env.
 services:
   metaskills:
     build:
@@ -17,7 +24,7 @@ services:
       dockerfile: docker/Dockerfile
     image: metaskills-hub:local
     container_name: metaskills-hub
-    userns_mode: keep-id
+    working_dir: "${METASKILLS_APP_DIR:-/app}"
     env_file:
       - ../.env
     environment:
@@ -28,8 +35,12 @@ services:
       METASKILLS_BIND_HOST: "0.0.0.0"
       # The integration clients' interpreter — see the Dockerfile.
       METASKILLS_PYTHON: "python3"
+      # Never let the container rewrite host hook settings.
+      METASKILLS_CAPTURE_AUTOINSTALL: "0"
     volumes:
-      - ..:/app
+      - "..:${METASKILLS_APP_DIR:-/app}"
+      # Optional demo repo, mounted at its own host path so absolute-path references resolve:
+      # - /home/you/demo-repo:/home/you/demo-repo
       # - /path/to/your/library:/library   # then set METASKILLS_LIBRARY_ROOT: /library
     ports:
       - "127.0.0.1:${METASKILLS_PORT:-8095}:${METASKILLS_PORT:-8095}"

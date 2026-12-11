@@ -23,6 +23,10 @@ const APP_DIR = join(__dirname, 'app');
 const SRC_DIR = join(APP_DIR, 'src');
 const DIST_INDEX = join(__dirname, 'dist', 'index.html');
 const NODE_MODULES = join(APP_DIR, 'node_modules');
+const ROOT_DIR = join(__dirname, '..');
+const ROOT_NODE_MODULES = join(ROOT_DIR, 'node_modules');
+const ROOT_LOCK = join(ROOT_DIR, 'package-lock.json');
+const ROOT_INSTALLED_LOCK = join(ROOT_NODE_MODULES, '.package-lock.json'); // npm writes this on every install
 const VITE_BIN = join(NODE_MODULES, 'vite', 'bin', 'vite.js');
 
 // Files whose change should trigger a rebuild, beyond everything under src/.
@@ -45,7 +49,26 @@ function npmCliPath() {
   return existsSync(candidate) ? candidate : null;
 }
 
+/** Root deps (e.g. @anthropic-ai/sdk) are missing, or package-lock.json is newer than the last install. */
+function rootDepsStale() {
+  if (!existsSync(ROOT_NODE_MODULES) || !existsSync(ROOT_INSTALLED_LOCK)) return true;
+  try { return statSync(ROOT_LOCK).mtimeMs > statSync(ROOT_INSTALLED_LOCK).mtimeMs; } catch { return false; }
+}
+
 export function ensureFrontendBuilt({ log = (m) => console.error(`  ${m}`) } = {}) {
+  // 0. Root dependencies, so a bind-mounted checkout gets deps built for THIS platform (the container's
+  // Linux), not the host's. Same pattern as step 1; skipped when there is no root lockfile.
+  if (existsSync(ROOT_LOCK) && rootDepsStale()) {
+    const npm = npmCliPath();
+    if (!npm) { log('root deps missing and npm not found next to node — run `npm ci`'); }
+    else {
+      try {
+        log('installing root deps (npm ci)…');
+        execFileSync(process.execPath, [npm, 'ci'], { cwd: ROOT_DIR, stdio: 'inherit' });
+      } catch { log('root dep install failed — API-backed features may be unavailable'); }
+    }
+  }
+
   // 1. Dependencies. Only the fresh-checkout case; a no-op once installed.
   if (!existsSync(NODE_MODULES)) {
     const npm = npmCliPath();
