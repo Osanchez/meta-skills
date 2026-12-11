@@ -73,3 +73,82 @@ test('METASKILLS_CAPTURE_AUTOINSTALL=0 or false turns capture auto-install off; 
   }
   withEnv({ METASKILLS_CAPTURE_AUTOINSTALL: '1' }, () => assert.equal(getConfig({ fresh: true }).capture.autoInstall, true));
 });
+
+import { SETTABLE_SETTINGS, patchConfigOverride, ConfigWriteError } from '../lib/config.mjs';
+import { JOBS } from '../lib/providers/registry.mjs';
+
+test('shipped config carries models.<job> for every job, anthropic, effort medium', () => {
+  const c = getConfig({ fresh: true });
+  for (const j of JOBS) {
+    assert.equal(c.models[j].provider, 'anthropic', j);
+    assert.equal(c.models[j].effort, 'medium', j);
+  }
+  assert.equal(c.models.author.model, 'claude-opus-5-5');
+  assert.equal(c.models.judge.model, 'claude-sonnet-5-5');
+  assert.equal(c.models.summaries.model, 'claude-haiku-5-5');
+  assert.equal(c.evaluation.sandbox, 'basic');
+});
+
+test('settable keys exist for every job, and validate against the registry', () => {
+  for (const j of JOBS) for (const f of ['provider', 'model', 'effort']) assert.ok(SETTABLE_SETTINGS[`models.${j}.${f}`], `${j}.${f}`);
+  const v = (k) => SETTABLE_SETTINGS[k];
+  assert.deepEqual(v('models.author.provider').values, ['anthropic', 'gemini', 'openrouter']);
+  assert.deepEqual(v('evaluation.sandbox').values, ['basic', 'uid']);
+  assert.ok(v('models.author.effort').values.includes('medium'));
+});
+
+test('patchConfigOverride validates the new keys and writes nothing on a bad patch', () => {
+  const bad = [
+    { 'models.author.provider': 'api' },
+    { 'models.author.provider': 'claude-code' },
+    { 'models.author.effort': 'turbo' },
+    { 'models.author.model': '' },
+    { 'models.author.model': 'two words' },
+    { 'models.nope.model': 'x' },
+    { 'evaluation.sandbox': 'docker' },
+  ];
+  for (const patch of bad) assert.throws(() => patchConfigOverride(patch), ConfigWriteError, JSON.stringify(patch));
+});
+
+test('legacy keys fold into models.<job> at read time; an explicit models.<job> wins', async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { CONFIG_OVERRIDE_PATH } = await import('../lib/paths.mjs');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { resetConfigCache } = await import('../lib/config.mjs');
+  const prior = existsSync(CONFIG_OVERRIDE_PATH) ? readFileSync(CONFIG_OVERRIDE_PATH, 'utf8') : null;
+  try {
+    writeFileSync(CONFIG_OVERRIDE_PATH, JSON.stringify({
+      authoring: { models: { tests: 'claude-opus-5-5' } },
+      evaluation: { agentModel: 'claude-haiku-5-5' },
+      models: { author: { provider: 'gemini', model: 'gemini-4-neon' } },
+    }));
+    resetConfigCache();
+    const c = getConfig({ fresh: true });
+    assert.equal(c.models.tests.model, 'claude-opus-5-5');
+    assert.equal(c.models.agent.model, 'claude-haiku-5-5');
+    assert.deepEqual(c.models.author, { provider: 'gemini', model: 'gemini-4-neon', effort: 'medium' });
+    assert.equal(c.models.judge.model, 'claude-sonnet-5-5');
+  } finally {
+    if (prior === null) rmSync(CONFIG_OVERRIDE_PATH, { force: true }); else writeFileSync(CONFIG_OVERRIDE_PATH, prior);
+    resetConfigCache();
+  }
+});
+
+test('METASKILLS_IN_CONTAINER=1 disables the install-update job by default; unset leaves it on', () => {
+  const was = process.env.METASKILLS_IN_CONTAINER;
+  try {
+    delete process.env.METASKILLS_IN_CONTAINER;
+    assert.equal(getConfig({ fresh: true }).scheduler.jobs['install-update'].enabled, true);
+    process.env.METASKILLS_IN_CONTAINER = '1';
+    const c = getConfig({ fresh: true });
+    assert.equal(c.scheduler.jobs['install-update'].enabled, false);
+    assert.equal(c.scheduler.jobs['capture-ingest'].enabled, true, 'other jobs untouched');
+    process.env.METASKILLS_IN_CONTAINER = '0';
+    assert.equal(getConfig({ fresh: true }).scheduler.jobs['install-update'].enabled, true);
+  } finally {
+    if (was === undefined) delete process.env.METASKILLS_IN_CONTAINER; else process.env.METASKILLS_IN_CONTAINER = was;
+    getConfig({ fresh: true });
+  }
+});

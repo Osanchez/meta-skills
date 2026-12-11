@@ -292,7 +292,7 @@ test('the author prompt carries the machine-read test format, not just an instru
     'no retired format may be taught');
 });
 
-test('authorCandidate records repo access and passes the readable repos to the provider', async (t) => {
+test('authorCandidate records repo access as unsupported even for a retired CLI provider and passes no repos', async (t) => {
   const skillName = `ms-test-repoaccess-${randomHex(4)}`;
   const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
   t.after(() => cleanup(candidate));
@@ -308,11 +308,9 @@ test('authorCandidate records repo access and passes the readable repos to the p
   const rec = getCandidate(candidate.id).repoAccess;
   assert.ok(rec, 'repo access is recorded on the candidate before the call');
   assert.equal(rec.enabled, true);
-  assert.equal(rec.supported, true);
-  assert.ok(Array.isArray(rec.exposed), 'exposed is a list of repo names');
-  // Whatever resolved is exactly what the provider was handed — the record cannot claim access the
-  // model did not get.
-  assert.deepEqual(seenRepoDirs.map((r) => r.name), rec.exposed);
+  assert.equal(rec.supported, false, 'repo-read authoring is dropped for every provider');
+  // The record cannot claim access the model did not get.
+  assert.deepEqual(seenRepoDirs, []);
 });
 
 test('authorCandidate on a provider that is not a local CLI records unsupported and passes NO repos', async (t) => {
@@ -330,7 +328,7 @@ test('authorCandidate on a provider that is not a local CLI records unsupported 
 
   const rec = getCandidate(candidate.id).repoAccess;
   assert.equal(rec.supported, false, 'only the local CLI harnesses can read repos');
-  assert.match(rec.reason, /not a local CLI harness/);
+  assert.match(rec.reason, /session transcript only/);
   assert.deepEqual(seenRepoDirs, [], 'no repos handed to a provider that cannot read them');
 });
 

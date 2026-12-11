@@ -38,7 +38,7 @@ test('resolveConfiguredRepos: an explicit override to a gone path is "moved", no
 test('authoringRepoAccess: a provider that is not a local CLI is unsupported with a stated reason, never a silent empty', () => {
   const a = authoringRepoAccess({ authoring: { repoAccess: true } }, 'some-remote-api');
   assert.equal(a.supported, false);
-  assert.match(a.reason, /not a local CLI harness/);
+  assert.match(a.reason, /session transcript only/);
   assert.deepEqual(a.available, []);
 });
 
@@ -64,5 +64,14 @@ test('readableRepos: every repo on the Repositories list that is found, added on
     assert.deepEqual(missing, [{ name: 'zz-gone', reason: 'not-checked-out' }]);
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('authoringRepoAccess: repo-read authoring is unsupported for every provider, with the generalized reason', () => {
+  for (const provider of ['anthropic', 'gemini', 'openrouter', 'claude-code', 'kiro-cli']) {
+    const a = authoringRepoAccess({ authoring: { repoAccess: true } }, provider);
+    assert.equal(a.supported, false, provider);
+    assert.match(a.reason, /drafting works from the session transcript only/i);
+    assert.deepEqual(a.available, []);
   }
 });

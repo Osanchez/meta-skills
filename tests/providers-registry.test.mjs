@@ -95,3 +95,82 @@ test('GET /api/providers returns no secret values', async (t) => {
   assert.equal(by.anthropic.jobDefaults.author, 'claude-opus-5-5');
   assert.equal(body.defaultProvider, 'anthropic');
 });
+
+import { resolveJob, modelFlags, adapterFor, EFFORT_LEVELS } from '../lib/providers/registry.mjs';
+
+test('resolveJob: registry defaults with no config', () => {
+  assert.deepEqual(resolveJob('author', {}), { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
+  assert.equal(resolveJob('summaries', {}).model, 'claude-haiku-5-5');
+  assert.equal(resolveJob('agent', {}).model, 'claude-sonnet-5-5');
+  assert.deepEqual(resolveJob('author'), resolveJob('author', null));
+});
+
+test('resolveJob: explicit models.<job> beats legacy keys, per field', () => {
+  const cfg = {
+    models: { author: { provider: 'gemini', model: 'gemini-4-neon', effort: 'high' } },
+    authoring: { provider: 'api', byHarness: { api: { model: 'claude-sonnet-5-5', effort: 'low' } }, models: { author: 'claude-haiku-5-5' } },
+  };
+  assert.deepEqual(resolveJob('author', cfg), { provider: 'gemini', model: 'gemini-4-neon', effort: 'high' });
+  // provider only: legacy anthropic model is NOT carried to gemini; gemini's job default is used
+  const r = resolveJob('author', { models: { author: { provider: 'gemini' } }, authoring: { models: { author: 'claude-haiku-5-5' } } });
+  assert.deepEqual(r, { provider: 'gemini', model: 'gemini-4-carbon', effort: 'medium' });
+  // openrouter has no default model
+  assert.equal(resolveJob('author', { models: { author: { provider: 'openrouter' } } }).model, null);
+  assert.equal(resolveJob('author', { models: { author: { provider: 'openrouter', model: 'openai/gpt-x' } } }).model, 'openai/gpt-x');
+});
+
+test('resolveJob: legacy keys, including the api alias', () => {
+  assert.deepEqual(resolveJob('chat', { authoring: { provider: 'api', byHarness: { api: { model: 'claude-sonnet-5-5', effort: 'high' } } } }),
+    { provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'high' });
+  assert.equal(resolveJob('tests', { authoring: { models: { tests: { model: 'claude-opus-5-5', effort: 'max' } }, byHarness: { api: { model: 'x' } } } }).effort, 'max');
+  assert.equal(resolveJob('tests', { authoring: { models: { tests: 'claude-opus-5-5' }, byHarness: { api: { model: 'x' } } } }).model, 'claude-opus-5-5');
+  assert.equal(resolveJob('author', { authoring: { provider: 'gemini' } }).provider, 'gemini');
+  assert.equal(resolveJob('author', { authoring: { provider: 'gemini' } }).model, 'gemini-4-carbon');
+  // a retired CLI harness is ignored, not an error
+  assert.equal(resolveJob('author', { authoring: { provider: 'claude-code', byHarness: { 'claude-code': { model: 'opus' } } } }).provider, 'anthropic');
+  // agent: evaluation.agentModel, and byHarness.api.model (the author model) is not used for it
+  assert.equal(resolveJob('agent', { evaluation: { agentModel: 'claude-haiku-5-5' }, authoring: { byHarness: { api: { model: 'claude-opus-5-5' } } } }).model, 'claude-haiku-5-5');
+  assert.equal(resolveJob('agent', { evaluation: { agentModel: '' }, authoring: { byHarness: { api: { model: 'claude-opus-5-5' } } } }).model, 'claude-sonnet-5-5');
+  // judge
+  assert.deepEqual(resolveJob('judge', { evaluation: { judge: { provider: 'api', model: 'claude-opus-5-5' } } }), { provider: 'anthropic', model: 'claude-opus-5-5', effort: 'medium' });
+  assert.deepEqual(resolveJob('judge', { evaluation: { judge: { provider: 'gemini', model: 'gemini-4-neon' } } }), { provider: 'gemini', model: 'gemini-4-neon', effort: 'medium' });
+  assert.equal(resolveJob('judge', { evaluation: { judge: { provider: 'kiro-cli', model: 'gpt-5.6-luna' } } }).model, 'claude-sonnet-5-5');
+  // an unknown effort never leaks out
+  assert.equal(resolveJob('author', { models: { author: { effort: 'turbo' } } }).effort, 'medium');
+  assert.ok(EFFORT_LEVELS.includes(resolveJob('author', {}).effort));
+});
+
+test('defaultsForJob reads models.<job>; legacy jobDefaults stays a read-only fallback', () => {
+  assert.deepEqual(defaultsForJob('author', { models: { author: { provider: 'gemini', model: 'gemini-4-neon' } } }), { provider: 'gemini', model: 'gemini-4-neon' });
+  assert.equal(defaultsForJob('author', { providers: { anthropic: { jobDefaults: { author: 'claude-sonnet-5-5' } } } }).model, 'claude-sonnet-5-5');
+  assert.equal(defaultsForJob('author', { models: { author: { model: 'claude-haiku-5-5' } }, providers: { anthropic: { jobDefaults: { author: 'z' } } } }).model, 'claude-haiku-5-5');
+});
+
+test('ratesFor falls back to the legacy authoring.rates', () => {
+  const cfg = { authoring: { rates: { 'claude-opus-5-5': { inputPer1M: 9, outputPer1M: 19, cacheReadPer1M: 0.9 }, 'my-model': { inputPer1M: 1, outputPer1M: 2 } } } };
+  assert.deepEqual(ratesFor('anthropic', 'claude-opus-5-5', cfg), { input: 9, output: 19, cacheRead: 0.9 });
+  assert.deepEqual(ratesFor('api', 'my-model', cfg), { input: 1, output: 2 });
+  // providers.<id>.rates still wins
+  assert.equal(ratesFor('anthropic', 'claude-opus-5-5', { ...cfg, providers: { anthropic: { rates: { 'claude-opus-5-5': { input: 1, output: 2 } } } } }).input, 1);
+  assert.equal(ratesFor('anthropic', 'nope', cfg), null);
+  assert.equal(ratesFor('anthropic', '__proto__', cfg), null);
+});
+
+test('per-model flags: tools defaults true; structuredOutputs defaults by provider', () => {
+  assert.deepEqual(modelFlags('anthropic', 'claude-opus-5-5'), { tools: true, structuredOutputs: true });
+  assert.deepEqual(modelFlags('gemini', 'gemini-4-neon'), { tools: true, structuredOutputs: true });
+  assert.deepEqual(modelFlags('openrouter', 'a/b'), { tools: true, structuredOutputs: false });
+  const cfg = { providers: { openrouter: { models: [{ id: 'a/b', tools: false, structuredOutputs: true }, { id: 'c/d' }] } } };
+  assert.deepEqual(modelFlags('openrouter', 'a/b', cfg), { tools: false, structuredOutputs: true });
+  assert.deepEqual(modelFlags('openrouter', 'c/d', cfg), { tools: true, structuredOutputs: false });
+  assert.equal(modelsFor('openrouter', cfg)[0].tools, false);
+});
+
+test('adapterFor lazily imports the adapter, aliases api, rejects unknown ids', async () => {
+  for (const id of ['anthropic', 'api', 'gemini', 'openrouter']) {
+    const mod = await adapterFor(id);
+    assert.equal(typeof mod, 'object', id);
+  }
+  await assert.rejects(() => adapterFor('claude-code'), /No adapter/);
+  await assert.rejects(() => adapterFor('../config'), /No adapter/);
+});

@@ -77,6 +77,13 @@ test('describeSettings reports every settable field with its help text', (t) => 
   assert.deepEqual(
     Object.keys(described).sort(),
     [
+      // Writable over HTTP deliberately: which provider, model and effort runs each job. A spend and
+      // quality choice on a loopback UI; a provider with no key fails the job with a named message, a
+      // model id is a plain token (no spaces), and nothing here can start a run by itself.
+      ...['agent', 'atlas', 'author', 'autofix', 'chat', 'judge', 'probes', 'summaries', 'tests']
+        .flatMap((j) => ['effort', 'model', 'provider'].map((f) => `models.${j}.${f}`)),
+      // Writable over HTTP deliberately: the Tier-3 sandbox mode (basic | uid), recorded on every run.
+      'evaluation.sandbox',
       'authoring.byHarness.api.effort', 'authoring.byHarness.api.model',
       'authoring.byHarness.claude-code.effort', 'authoring.byHarness.claude-code.model',
       'authoring.byHarness.kiro-cli.effort', 'authoring.byHarness.kiro-cli.model',
@@ -120,7 +127,7 @@ test('describeSettings reports every settable field with its help text', (t) => 
       // Writable over HTTP deliberately: the time zone the hub DISPLAYS times in. Display only; stored
       // times stay UTC. The value must be a zone Intl knows, so it cannot carry anything else.
       'web.displayTimeZone',
-    ],
+    ].sort(),
   );
   for (const spec of Object.values(described)) {
     assert.ok(spec.label && spec.help, 'each setting is self-describing for the UI');

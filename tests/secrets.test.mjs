@@ -86,7 +86,7 @@ test('GH_TOKEN and ANTHROPIC_API_KEY are the managed secrets, and neither carrie
   isolateEnv(t);
   patchSecrets({ GH_TOKEN: 'ghp_plain' });
   const d = describeSecrets();
-  assert.deepEqual(Object.keys(d), ['GH_TOKEN', 'ANTHROPIC_API_KEY']);
+  assert.deepEqual(Object.keys(d), ['GH_TOKEN', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY']);
   assert.equal('expiresAt' in d.GH_TOKEN, false);
   assert.equal(d.ANTHROPIC_API_KEY.label, 'Anthropic API key');
 });
@@ -225,4 +225,45 @@ test('summarizeUsage keeps the resolved upstream model per alias', () => {
   assert.equal(u.byModel[0].model, 'alias');
   assert.equal(u.byModel[0].resolvedModel, arn, 'the gateway resolves an alias to a Bedrock profile ARN');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('GEMINI_API_KEY and OPENROUTER_API_KEY are managed: write-only, 0600, warn on a odd shape, never refuse', (t) => {
+  isolateEnv(t);
+  const priorG = process.env.GEMINI_API_KEY; const priorO = process.env.OPENROUTER_API_KEY;
+  t.after(() => {
+    if (priorG === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = priorG;
+    if (priorO === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = priorO;
+  });
+  const d0 = describeSecrets();
+  assert.equal(d0.GEMINI_API_KEY.label, 'Gemini API key');
+  assert.equal(d0.OPENROUTER_API_KEY.label, 'OpenRouter API key');
+  assert.match(d0.GEMINI_API_KEY.help, /AI Studio/);
+
+  const good = 'AIzaGOODSECRET1234'; const goodO = 'sk-or-v1-GOODSECRET5678';
+  let r = patchSecrets({ GEMINI_API_KEY: good, OPENROUTER_API_KEY: goodO });
+  assert.equal(r.GEMINI_API_KEY.configured, true);
+  assert.equal(r.GEMINI_API_KEY.last4, '1234');
+  assert.equal(r.GEMINI_API_KEY.warning, null);
+  assert.equal(r.OPENROUTER_API_KEY.warning, null);
+  assert.equal(process.env.GEMINI_API_KEY, good);
+  assert.equal((statSync(ENV_PATH).mode & 0o777), 0o600);
+  const file = readFileSync(ENV_PATH, 'utf8');
+  assert.match(file, /^GEMINI_API_KEY=AIzaGOODSECRET1234$/m);
+  const wire = JSON.stringify(r) + JSON.stringify(describeSecrets());
+  assert.equal(wire.includes('GOODSECRET'), false, 'no value in any response');
+
+  // a mismatched prefix is saved, with a warning that does not echo the value
+  r = patchSecrets({ GEMINI_API_KEY: 'wrongshapeSECRETX', OPENROUTER_API_KEY: 'sk-ant-api03-notopenrouter' });
+  assert.match(r.GEMINI_API_KEY.warning, /AIza/);
+  assert.match(r.OPENROUTER_API_KEY.warning, /sk-or-/);
+  assert.equal(process.env.GEMINI_API_KEY, 'wrongshapeSECRETX');
+  assert.equal(JSON.stringify(r).includes('SECRETX'), false);
+  assert.equal(JSON.stringify(r).includes('notopenrouter'), false);
+
+  // the Anthropic oat refusal is unchanged; clearing works
+  assert.throws(() => patchSecrets({ ANTHROPIC_API_KEY: 'sk-ant-oat01-x' }), SecretWriteError);
+  r = patchSecrets({ GEMINI_API_KEY: null, OPENROUTER_API_KEY: null });
+  assert.equal(r.GEMINI_API_KEY.configured, false);
+  assert.equal(r.GEMINI_API_KEY.warning, null);
+  assert.equal(process.env.GEMINI_API_KEY, undefined);
 });

@@ -99,11 +99,11 @@ test('CLI providers get the same json_schema request as api', async (t) => {
   assert.ok(seen.schema);
 });
 
-test('repo access is unsupported under api, with a reason; the CLI providers keep it', () => {
+test('repo access is unsupported under every provider, with a reason', () => {
   const a = authoringRepoAccess({ authoring: {} }, 'api');
   assert.equal(a.supported, false);
-  assert.match(a.reason, /not a local CLI harness/);
-  assert.equal(authoringRepoAccess({ authoring: {} }, 'claude-code').supported, true);
+  assert.match(a.reason, /session transcript only/);
+  assert.equal(authoringRepoAccess({ authoring: {} }, 'claude-code').supported, false);
 });
 
 test('the api harness has a static model list and needs no binary', () => {
