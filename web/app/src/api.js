@@ -198,6 +198,9 @@ export const api = {
   // `confirmUnpriced` is the user's separate yes to a run whose model has no known price.
   runTier3: (name, kind, { runs = 1, harness, confirmed = false, confirmUnpriced = false } = {}) =>
     req(`/api/skills/${encodeURIComponent(name)}/tier3/${kind}/run`, { method: 'POST', body: JSON.stringify({ runs, harness, confirmed, ...(confirmUnpriced ? { confirmUnpriced: true } : {}) }) }),
+  // Tier-3 tests on a STAGED candidate, before approval. kind: 'test' (the lift run approval reads) or 'contract'.
+  runCandidateTier3: (id, kind, { runs = 1, confirmed = false, confirmUnpriced = false } = {}) =>
+    req(`/api/candidates/${encodeURIComponent(id)}/tier3/${kind}/run`, { method: 'POST', body: JSON.stringify({ runs, confirmed, ...(confirmUnpriced ? { confirmUnpriced: true } : {}) }) }),
   // The measurement queue. Nothing here ADDS an entry — a run is submitted through runTier3 above,
   // which enqueues it and starts the loop. `/api/eval-queue/add` still exists for API callers; the
   // UI having its own door onto it is what made queueing look like a separate kind of measurement.

@@ -5,7 +5,8 @@ import { tier3JobName } from '../../lib/tier3-runner.mjs';
 import {
   addEntries, startQueue, loadQueue, queueLoopActive, pendingWork, spentUsd,
 } from '../../lib/eval-queue.mjs';
-import { SKILLS_DIR, PROBES_DIR } from '../../lib/paths.mjs';
+import { SKILLS_DIR, PROBES_DIR, STAGING_DIR, stagingSkillDir } from '../../lib/paths.mjs';
+import { getCandidate } from '../../lib/candidates.mjs';
 import { HARNESSES, DEFAULT_HARNESS } from '../../bench/lib/eval-harness.mjs';
 import { evaluationHarness, getConfig } from '../../lib/config.mjs';
 import { assertWithinBudget, BudgetExceededError } from '../../lib/usage.mjs';
@@ -22,6 +23,8 @@ import { plannedCost } from '../../bench/lib/confirm-cost.mjs';
 const billedIn = (harness) => (describeRunner(harness).billing === 'credits' ? 'credits' : 'tokens and dollars');
 
 const KINDS = new Set(['lift', 'regression', 'contract']);
+/** What a staged candidate can be measured with, by URL kind: `test` is the lift run approval reads. */
+const CANDIDATE_KINDS = { test: 'lift', contract: 'contract' };
 
 /**
  * The provider a NEW run is stamped with: an explicit body value, else the agent job's provider.
@@ -137,10 +140,15 @@ export function registerTier3Routes(router, { sseHub }) {
     sendJson(res, 202, { kind: 'routing', queued: added.length > 0, duplicate: added.length === 0, startedQueue: !alreadyRunning, trials });
   });
 
-  router.post('/api/skills/:name/tier3/:kind/run', async (req, res, { params }) => {
-    const { name, kind } = params;
+  /**
+   * The one Tier-3 run path for a skill, shared by the library route and the staged-candidate route
+   * so the confirm step, cost estimate, budget gate, sandbox and queue logic exist once. `skillDir`
+   * is where the skill is read; `skillsDir` (null = the library) is passed to the queued run as
+   * METASKILLS_SKILLS_DIR so the child measures that copy; `candidateId` marks a staged run.
+   */
+  const handleSkillRun = async (req, res, { name, kind, skillDir, skillsDir = null, candidateId = null }) => {
     if (!KINDS.has(kind)) throw new HttpError(404, `unknown tier3 kind: ${kind}`);
-    if (!existsSync(join(SKILLS_DIR, name, 'SKILL.md'))) throw new HttpError(404, `no such skill: ${name}`);
+    if (!existsSync(join(skillDir, 'SKILL.md'))) throw new HttpError(404, `no such skill: ${name}`);
 
     const body = await readJsonBody(req);
     const runs = Math.max(1, Math.min(10, Number(body?.runs) || 1));
@@ -150,7 +158,7 @@ export function registerTier3Routes(router, { sseHub }) {
     const harness = runHarness(body);
     let contractPlan = null;
     if (kind === 'contract') {
-      const { contract, errors } = discoverContract(join(SKILLS_DIR, name));
+      const { contract, errors } = discoverContract(skillDir);
       if (!contract) throw new HttpError(400, errors.length ? `the contract does not parse: ${errors[0]}` : `${name} has no eval-contract.md`);
       const trials = planContractRun(contract, { runs });
       contractPlan = {
@@ -222,9 +230,9 @@ export function registerTier3Routes(router, { sseHub }) {
         spentUsd: spentUsd(q),
         pendingWork: pendingWork(q),
         alreadyQueued: q.entries.some((e) => e.skill === name && e.kind === kind && (e.harness ?? null) === harness
-          && (e.status === 'queued' || e.status === 'running')),
+          && (e.candidateId ?? null) === candidateId && (e.status === 'queued' || e.status === 'running')),
       };
-      sendJson(res, 200, { confirmed: false, kind, skill: name, runs, harness, warning, estimate, queue: queueState });
+      sendJson(res, 200, { confirmed: false, kind, skill: name, ...(candidateId ? { candidateId } : {}), runs, harness, warning, estimate, queue: queueState });
       return;
     }
 
@@ -236,8 +244,8 @@ export function registerTier3Routes(router, { sseHub }) {
       const plannedTrials = exact ?? runs * 2 * (kind === 'lift' ? 1 : 0);
       refuseOverBudget(projectRunCost({ skill: name, kind, trials: plannedTrials }).projectedUsd);
     }
-    const { queue, added } = addEntries({ skills: [name], kind, runs, harness, invocations: exact, extraArgs: unpricedArgs(body) });
-    const entry = added[0] ?? queue.entries.find((e) => e.skill === name && e.kind === kind && e.status !== 'done');
+    const { queue, added } = addEntries({ skills: [name], kind, runs, harness, invocations: exact, extraArgs: unpricedArgs(body), skillsDir, candidateId });
+    const entry = added[0] ?? queue.entries.find((e) => e.skill === name && e.kind === kind && (e.candidateId ?? null) === candidateId && e.status !== 'done');
     const ahead = queue.entries.filter((e) => e.status === 'queued' && e.id !== entry?.id).length;
 
     // Fire-and-return: the loop runs for minutes-to-hours. Progress lands in the queue file (polled
@@ -253,12 +261,38 @@ export function registerTier3Routes(router, { sseHub }) {
     // `queued: true` there tells the caller its click did something it did not do.
     sendJson(res, 202, {
       job: tier3JobName(kind), skill: name, kind, harness,
+      ...(candidateId ? { candidateId } : {}),
       queued: added.length > 0,
       duplicate: added.length === 0,
       entryId: entry?.id ?? null,
       ahead,
       startedQueue: !alreadyRunning,
       status: 'queued',
+    });
+  };
+
+  router.post('/api/skills/:name/tier3/:kind/run', async (req, res, { params }) => {
+    const { name, kind } = params;
+    await handleSkillRun(req, res, { name, kind, skillDir: join(SKILLS_DIR, name) });
+  });
+
+  /**
+   * Run Tier-3 tests on a STAGED candidate, before approval. `test` is the lift run approval reads;
+   * `contract` is the eval-contract run. The child reads <state>/staging/<id>/<skill> through
+   * METASKILLS_SKILLS_DIR; results are recorded under the skill name as for any run. Only a
+   * candidate awaiting review can be measured: anything else is not a thing about to be approved.
+   */
+  router.post('/api/candidates/:id/tier3/:kind/run', async (req, res, { params }) => {
+    const candidate = getCandidate(params.id);
+    if (!candidate) throw new HttpError(404, `no such candidate: ${params.id}`);
+    if (candidate.status !== 'awaiting_review') {
+      throw new HttpError(409, `cannot run tests on a candidate in status "${candidate.status}"`);
+    }
+    const kind = CANDIDATE_KINDS[params.kind];
+    if (!kind) throw new HttpError(404, `unknown candidate test kind: ${params.kind}`);
+    const skillsDir = join(STAGING_DIR, candidate.id);
+    await handleSkillRun(req, res, {
+      name: candidate.skillName, kind, skillDir: stagingSkillDir(candidate.id, candidate.skillName), skillsDir, candidateId: candidate.id,
     });
   });
 }

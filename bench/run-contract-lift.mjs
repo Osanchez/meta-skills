@@ -31,7 +31,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { basename, join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { REPO_ROOT, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { REPO_ROOT, BENCH_RESULTS_DIR, SKILLS_DIR } from '../lib/paths.mjs';
 import { discoverContract } from './lib/discover.mjs';
 import { calibrateContract, caseToProcedureSpec, contractHash } from './lib/contract.mjs';
 import { scoreTrajectory, normaliseTranscript } from './lib/trajectory.mjs';
@@ -182,7 +182,7 @@ async function main() {
   const harnessId = adapter.provider;
 
   emitProgress({ stage: 'preflight', detail: 'reading the contract, checking its calibration' });
-  const skillDir = join(REPO_ROOT, '.ai-shared', 'skills', skill);
+  const skillDir = join(SKILLS_DIR, skill);
   const { contract, errors } = discoverContract(skillDir);
   if (!contract) throw new Error(errors.length ? `the contract does not parse:\n${errors.join('\n')}` : `${skill} has no eval-contract.md`);
   const calibration = calibrateContract(contract);

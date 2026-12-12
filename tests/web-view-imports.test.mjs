@@ -231,7 +231,7 @@ test('a folder row does something when clicked even with no selection handler', 
  * only true while the coupling holds.
  */
 test('Gate 5 describes exactly the Tier-3 kinds the runner can run', () => {
-  const skills = readFileSync(join(VIEWS, 'Skills.jsx'), 'utf8');
+  const skills = readFileSync(join(SRC, 'components/Tier3Run.jsx'), 'utf8');
   const runner = readFileSync(join(APP_ROOT, 'lib/tier3-runner.mjs'), 'utf8');
 
   const runnable = [...runner.matchAll(/^\s{2}(\w+): join\(BENCH_DIR, '/gm)].map((m) => m[1]);
@@ -239,7 +239,7 @@ test('Gate 5 describes exactly the Tier-3 kinds the runner can run', () => {
   assert.ok(runnable.includes('routing'), 'routing is a library-wide kind, run from the Suite tab');
 
   const block = skills.match(/const TIER3_KINDS = \{[\s\S]*?\n\};/);
-  assert.ok(block, 'Skills.jsx defines TIER3_KINDS');
+  assert.ok(block, 'components/Tier3Run.jsx defines TIER3_KINDS');
   const described = [...block[0].matchAll(/^\s{2}(\w+): \{/gm)].map((m) => m[1]);
   assert.deepEqual(described.sort(), runnable.filter((k) => k !== 'routing').sort(),
     'every runnable Tier-3 kind is described on the tab, and nothing else is');

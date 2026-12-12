@@ -12,6 +12,7 @@ import Markdown from '../components/Markdown.jsx';
 import SkillFiles from '../components/SkillFiles.jsx';
 import { CANDIDATE_TERMS, WORK_TYPE_TERMS, SOURCE_TERMS, DROP_TERMS } from '../reviewTerms.js';
 import { GateSection, CheckRow } from '../components/GateBreakdown.jsx';
+import { ConfirmRunModal } from '../components/Tier3Run.jsx';
 import { prettyReply, parseStreamingReply } from '../replyText.js';
 import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems, schemaOf } from '../search.js';
@@ -686,9 +687,7 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState('');
   const [rejecting, setRejecting] = useState(false);
-  const [tier3Warning, setTier3Warning] = useState(null);
-  const [tier3Unpriced, setTier3Unpriced] = useState(null);
-  const [tier3Accept, setTier3Accept] = useState(false);
+  const [tier3Plan, setTier3Plan] = useState(null);
   const [tier3Msg, setTier3Msg] = useState('');
   // In the URL, not component state: deleting a file reloads the candidate, this component
   // remounts, and useState would drop the reviewer back to Gates having lost the open file.
@@ -728,17 +727,15 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
   const askTier3 = async () => {
     setBusy('tier3'); setErr(''); setTier3Msg('');
     try {
-      const res = await api.runTier3(c.skillName, 'lift', { runs: 3, confirmed: false });
-      setTier3Warning(res.warning);
-      setTier3Unpriced(res.estimate?.pricing?.unpriced === true ? res.estimate.pricing : null);
-      setTier3Accept(false);
+      // Runs against THIS candidate's staged copy (not the library skill of the same name).
+      setTier3Plan(await api.runCandidateTier3(c.id, 'test', { runs: 3, confirmed: false }));
     } catch (e) { setErr(e.message); } finally { setBusy(null); }
   };
-  const runTier3 = async () => {
+  const runTier3 = async (opts = {}) => {
     setBusy('tier3'); setErr('');
     try {
-      await api.runTier3(c.skillName, 'lift', { runs: 3, confirmed: true, confirmUnpriced: Boolean(tier3Unpriced && tier3Accept) });
-      setTier3Warning(null);
+      await api.runCandidateTier3(c.id, 'test', { runs: 3, confirmed: true, confirmUnpriced: opts.confirmUnpriced === true });
+      setTier3Plan(null);
       setTier3Msg('Started. This takes a few minutes. When it finishes, the result appears on the Evaluation tab and approval unlocks here.');
     } catch (e) { setErr(e.message); } finally { setBusy(null); }
   };
@@ -899,25 +896,15 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
               onRecheck={grp.id === 'empirical' ? null : () => act('gates', () => api.reRunGates(c.id))}
               rechecking={busy === 'gates'}>
               {grp.id === 'empirical' ? (
-                tier3Warning ? (
-                  <div className="mt-2 space-y-2 rounded-md bg-warn-soft p-2 text-xs text-warn">
-                    <p>⚠ {tier3Warning}</p>
-                    {tier3Unpriced ? (
-                      <label className="flex cursor-pointer items-start gap-2">
-                        <input type="checkbox" checked={tier3Accept} onChange={(e) => setTier3Accept(e.target.checked)} />
-                        <span>{tier3Unpriced.model ?? 'The agent model'} has no known price, so this run's cost is unknown, not zero. I want to run anyway.</span>
-                      </label>
-                    ) : null}
-                    <div className="flex gap-2">
-                      <button className="btn btn-primary !py-1" disabled={busy || (tier3Unpriced && !tier3Accept)} onClick={runTier3}>Confirm and run (this costs real money)</button>
-                      <button className="btn !py-1" disabled={busy} onClick={() => setTier3Warning(null)}>Cancel</button>
-                    </div>
-                  </div>
-                ) : (
+                <>
                   <button className="btn mt-2" disabled={busy === 'tier3'} onClick={askTier3}>
-                    {busy === 'tier3' ? 'checking…' : 'Run Tier 3 (3 runs with the skill, 3 without)…'}
+                    {busy === 'tier3' ? 'checking…' : 'Run tests…'}
                   </button>
-                )
+                  {tier3Plan ? (
+                    <ConfirmRunModal skill={c.skillName} kind="lift" plan={tier3Plan} busy={busy === 'tier3'}
+                      onConfirm={runTier3} onClose={() => setTier3Plan(null)} />
+                  ) : null}
+                </>
               ) : null}
               {grp.id === 'empirical' && tier3Msg ? <p className="mt-2 text-xs text-muted">{tier3Msg}</p> : null}
               {/* The one caveat kept inline, because this is the one number that misleads on its

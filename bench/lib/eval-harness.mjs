@@ -26,7 +26,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, cpSync, symlinkSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { REPO_ROOT, BENCH_DIR } from '../../lib/paths.mjs';
+import { REPO_ROOT, BENCH_DIR, SKILLS_DIR } from '../../lib/paths.mjs';
 import { parseClaudeUsage } from '../../lib/skill-eval-log.mjs';
 import { packageCopyFilter } from '../../tooling/skill-package.mjs';
 import { getConfig } from '../../lib/config.mjs';
@@ -60,7 +60,7 @@ export class IsolationError extends Error {
   }
 }
 
-const SKILLS_SRC = join(REPO_ROOT, '.ai-shared', 'skills');
+const SKILLS_SRC = SKILLS_DIR; // METASKILLS_SKILLS_DIR-aware (see lib/paths.mjs)
 
 function tempDir(label) {
   return mkdtempSync(join(tmpdir(), `app-evalharness-${label}-`));

@@ -16,7 +16,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { REPO_ROOT, BENCH_RESULTS_DIR, SKILLS_DIR } from '../lib/paths.mjs';
 import { resolveRepoPath } from '../tooling/repo-path.mjs';
 import { discoverSkillTestsFor } from './lib/discover.mjs';
 import { specHash } from './lib/test-spec.mjs';
@@ -186,7 +186,7 @@ async function main() {
   // print when tier3-runner asks for the stream, so this file's own output is unchanged.
   emitProgress({ stage: 'preflight', detail: 'discovering the test, checking calibration and the harness' });
 
-  const skillDir = join(REPO_ROOT, '.ai-shared', 'skills', skill);
+  const skillDir = join(SKILLS_DIR, skill);
   // Fingerprint the skill BEFORE the run, and stamp it on every verification. It is what lets a
   // later reader tell "measured" from "measured, then the skill was rewritten" — an unstamped
   // result can only be reported as unknown-vintage.

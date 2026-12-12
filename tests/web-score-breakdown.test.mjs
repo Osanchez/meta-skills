@@ -228,8 +228,9 @@ test('the Tier-3 confirm is a modal with a structured breakdown, defaulting to K
   // 3 — the system's own evidential bar — because defaulting to 1 made every run "indicative only"
   // by default. It states NO predicted cost: see the price-prediction test below.
   const skills = readFileSync(join(APP_ROOT, 'web/app/src/views/Skills.jsx'), 'utf8');
-  assert.match(skills, /function ConfirmRunModal/);
-  assert.match(skills, /belowConsistencyBar/, 'the modal states the K>=3 bar');
+  const modal = readFileSync(join(APP_ROOT, 'web/app/src/components/Tier3Run.jsx'), 'utf8');
+  assert.match(modal, /function ConfirmRunModal/);
+  assert.match(modal, /belowConsistencyBar/, 'the modal states the K>=3 bar');
   const t3 = skills.slice(skills.indexOf('function Tier3Kind'));
   assert.match(t3, /useState\(3\)/, 'K defaults to 3');
   const route = readFileSync(join(APP_ROOT, 'web/routes/tier3.mjs'), 'utf8');

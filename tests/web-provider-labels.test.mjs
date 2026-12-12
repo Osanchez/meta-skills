@@ -81,7 +81,7 @@ test('budget keys for the three providers are settable; the UI and route carry t
   assert.match(route, /--confirm-unpriced/, 'the route passes the unknown-cost confirmation to the runner');
   assert.match(route, /body\?\.confirmUnpriced === true/);
   assert.match(src('api.js'), /confirmUnpriced/);
-  assert.match(src('views/Skills.jsx'), /has no known price/, 'the dialog explains the unknown price');
+  assert.match(src('components/Tier3Run.jsx'), /has no known price/, 'the dialog explains the unknown price');
 });
 
 test('mods no longer show install state; machine settings drop the CLI harness rows', () => {
