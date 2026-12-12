@@ -8,9 +8,11 @@
  *   1. METASKILLS_REPO_ROOT_<NAME> in the environment
  *   2. the same variable in `.ai-shared/personal/repo-roots.env`
  *   3. `repos.local.conf`   (gitignored; this machine's paths)
- *   4. `repos.conf`         (checked in; default paths)
- *   5. `root:` in `.ai-shared/context/repos.yaml`
- *   6. the convention `<home folder>/<name>`
+ *   4. repos added on the Settings page (`.ai-shared/personal/repos.added.json`, read directly here
+ *      because repo-settings.mjs imports this file)
+ *   5. `repos.conf`         (checked in; default paths)
+ *   6. `root:` in `.ai-shared/context/repos.yaml`
+ *   7. the convention `<home folder>/<name>`
  *
  *   node scripts/repo-path.mjs web-app          -> /home/you/web-app   (exit 1 if not found)
  *   node scripts/repo-path.mjs --all             -> every repo, resolved
@@ -69,6 +71,18 @@ function parseKeyValue(path) {
   return out;
 }
 
+/** `{ key: path }` for repos added on the Settings page (same shape repo-settings.mjs writes). */
+function readAddedMap(root) {
+  try {
+    const v = JSON.parse(readFileSync(join(root, '.ai-shared/personal/repos.added.json'), 'utf8'));
+    const out = {};
+    for (const r of Array.isArray(v.repos) ? v.repos : []) {
+      if (r && typeof r.key === 'string' && typeof r.path === 'string') out[r.key.toLowerCase()] = r.path;
+    }
+    return out;
+  } catch { return {}; }
+}
+
 /** The `root:` values out of repos.yaml, without taking a YAML dependency. */
 function parseReposYaml(path) {
   const out = {};
@@ -93,6 +107,7 @@ export function candidates(name, { root = REPO_ROOT, env = process.env } = {}) {
   const canon = canonical(name);
   const personalEnv = parseKeyValue(join(root, '.ai-shared/personal/repo-roots.env'));
   const localConf = parseKeyValue(join(root, 'repos.local.conf'));
+  const added = readAddedMap(root);
   const conf = parseKeyValue(join(root, 'repos.conf'));
   const yaml = parseReposYaml(join(root, '.ai-shared/context/repos.yaml'));
 
@@ -117,6 +132,7 @@ export function candidates(name, { root = REPO_ROOT, env = process.env } = {}) {
     fromEnv(env),
     fromEnv(personalEnv, '.ai-shared/personal/repo-roots.env'),
     explicit(fromMap(localConf, 'repos.local.conf')),
+    fromMap(added, '.ai-shared/personal/repos.added.json'),
     fromMap(conf, 'repos.conf'),
     fromMap(yaml, '.ai-shared/context/repos.yaml'),
     { path: join(workspaceRoot({ root, env }), canon), source: 'convention <home folder>/<name>', alias: canon },

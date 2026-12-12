@@ -14,3 +14,6 @@ __pycache__/
 
 .flowestra/
 .claude/settings.local.json
+
+# bench run outputs must never be committed
+/bench/results/

@@ -65,7 +65,12 @@ export function addSkillFreeWorktree(repoPath, ref = 'HEAD', { label = 'wt', hid
   git(repoPath, ['clone', '--quiet', '--shared', '--no-checkout', repoPath, path]);
   // `origin` reads as the real remote, as it would in real use. Pushes to it are redirected to the
   // stand-in sink or blocked (eval-harness.mjs evalSafetyEnv / standInEnv).
-  try { git(path, ['remote', 'set-url', 'origin', git(repoPath, ['remote', 'get-url', 'origin'])]); } catch { /* no origin */ }
+  // Check first: asking for a missing remote makes git print "No such remote" into the run output.
+  let hasOrigin = false;
+  try { hasOrigin = git(repoPath, ['remote']).split(/\s+/).includes('origin'); } catch { /* no remotes */ }
+  if (hasOrigin) {
+    try { git(path, ['remote', 'set-url', 'origin', git(repoPath, ['remote', 'get-url', 'origin'])]); } catch { /* unreadable origin */ }
+  }
   // The source repo's hooks still run (a linked worktree ran them too) — e.g. a commit-msg check.
   try {
     const hooks = git(repoPath, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
