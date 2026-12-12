@@ -70,8 +70,40 @@ organization, not a chat subscription, and a Claude Code login token is not an A
 older `authoring.rates` is read as a fallback. OpenRouter reports the cost it charged. A model with
 no rate and no reported cost has an unknown cost, never 0.
 
-Repo-read authoring (the model reads files in your repos) is not available under any provider (a
-known limit).
+Repo exploration before drafting is described in [Repo-aware drafting](#repo-aware-drafting-authoringexplore).
+
+## Repo-aware drafting (`authoring.explore`)
+
+Before a skill is drafted, a read-only agent explores your registered repos (Read, Glob, Grep and
+GitLog) and returns cited findings that are appended to the draft prompt. Listing a repo in
+Settings -> Repositories is consent to send excerpts of its code to the configured provider. Brief
+candidates never explore. Auto-fix reuses saved findings.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Turn exploration on or off |
+| `repos` | `"sessions"` | `"sessions"` = registered repos the cluster's sessions ran in (all registered repos if none match); `"all"`; or a list of repo keys |
+| `model` | `null` | `null` = the agent job's model |
+| `effort` | `null` | `null` = the author job's effort |
+| `maxTurns` | `16` | Turn cap (clamped to 40) |
+| `maxTokens` | `350000` | Cumulative billed context |
+| `maxOutputTokens` | `8000` | Output cap per turn |
+| `maxWallSeconds` | `360` | Wall-clock cap |
+| `maxUsd` | `1.0` | Per-exploration spend cap, clamped to (0, `budgets.totalMonthlyUsd`] |
+| `draftEstimateUsd` | `0.5` | Used only by the spend-headroom check |
+| `findingsMaxChars` | `12000` | Size cap on the findings passed to the draft |
+| `gitLog` | `true` | Allow the GitLog tool (runs only through the locked-down tool host) |
+| `onFailure` | `"blind"` | `"blind"` drafts without repo context; `"fail"` stops the draft |
+| `reuseForAutofix` | `true` | Auto-fix reuses the saved findings |
+| `denyGlobs` | `[]` | Extra paths the tools may never read, added to the built-in deny list |
+
+An exploration is skipped, and the draft made without repo context, when it is disabled, no repo
+matches, the model cannot use tools, the locked-down tool host cannot start, or monthly spend
+headroom is too low.
+
+**Settings.** Settings has a card titled "Explore repos before drafting" with `enabled`, the repos scope
+(`sessions` or `all`), the spend limit per exploration (`maxUsd`), `maxTurns` and `gitLog`. The other keys
+are set in the config file. Edit the repo list in Settings -> Repositories.
 
 ## Skill tests (Tier-3)
 

@@ -29,6 +29,22 @@ and measures each skill against runs without it. A person approves every skill b
 It ships with no data: no sessions, no candidates, no results. The starter skill library holds only
 four skills about running the hub itself.
 
+## Repo-aware drafting
+
+Before drafting, a read-only agent explores the registered repos the cluster's sessions ran in (all
+registered repos if none match), so the draft is checked against real code. Its tools are Read,
+Glob, Grep and GitLog; it cannot write, run commands or reach the network. It runs as a separate
+locked-down user that cannot read your API keys, and secret-looking strings in what it reads are
+redacted. Its findings must cite file lines, and each citation is checked against the real file;
+uncited or unverifiable findings are dropped. Auto-fix reuses the saved findings instead of
+exploring again. A per-exploration cap ($1.00 by default) sits under the monthly cap. If an
+exploration fails, drafting continues without repo context and the draft is marked "no repo
+context". Listing a repo in Settings means excerpts of its code are sent to the configured provider.
+In the demo, one exploration of the demo repo took 5 turns, cost $0.13 and kept 18 cited findings
+(12 uncited or unverifiable ones were dropped). See
+[configuration](docs/configuration.md#repo-aware-drafting-authoringexplore) and
+[design notes](docs/design-notes.md#repo-aware-drafting-explore-then-draft).
+
 ## Screenshots
 
 ![Review queue](docs/images/review.png)
@@ -100,8 +116,8 @@ Some upkeep ideas were inspired by Hermes Agent by Nous Research (MIT); the impl
   session. This is a safeguard, not a guarantee: review what you capture
   (`npm run ms:redact:check`). See [secret detection](docs/secret-detection.md).
 - **Egress guard.** A second, independent check runs on every prompt before it reaches a model.
-- **Tool-less authoring.** The authoring model gets no tools. It sees the prompt and returns a
-  draft.
+- **Tool-less drafting.** The model that writes the draft gets no tools. It sees the prompt, plus
+  the cited findings of the read-only exploration below, and returns a draft.
 - **Per-run HOME and a filtered environment.** Tier-3 agent runs get their own HOME, so they do not
   read your real configuration. Commands the agent runs get an allowlisted environment with every
   `*_API_KEY`, `*_TOKEN`, `*_SECRET` and `METASKILLS_*` variable removed. This does not stop a
@@ -215,7 +231,7 @@ library, so a test run never touches your real library or state.
 - Redaction is best effort. Source code, commands and diffs are not redacted and go to the model
   when authoring is on.
 - The judge can share a model family with the agent it grades.
-- Repo-read drafting (the model reading files in your repos while authoring) is not available.
+- Repo-aware drafting sends excerpts of the repos you list to the configured provider, and costs up to the per-exploration cap on top of each draft. Brief candidates do not explore.
 - The Podman path is untested.
 - With the default `basic` sandbox, a Tier-3 agent command can still read `.env` in the mounted
   checkout.

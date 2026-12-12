@@ -449,6 +449,37 @@ METASKILLS_STATE_DIR="$SB/state" METASKILLS_ENV_FILE="$SB/.env" METASKILLS_PORT=
 # then: curl 127.0.0.1:8097/api/settings, and PATCH one setting to confirm it persists
 ```
 
+## Repo-aware drafting: explore-then-draft
+
+Drafting is two phases. Phase 1 (`lib/explore.mjs`) runs the agent loop with read-only tools over
+the registered repos and returns bounded, cited findings. Phase 2 is the existing structured draft
+call, unchanged except that the findings are appended to the last user message, like rejection
+feedback. Gates, retries and JSON repair are untouched, and findings are computed once and carried
+into every retry. No findings means today's prompt.
+
+- **uid tool host.** In the container the file tools do not run in the server process. They run in
+  `bench/agent/ro-tool-host.mjs` as uid 2000, which cannot read `.env`, the server's `/proc`
+  environment or app state. Confinement is the kernel's, not only path checks. GitLog runs with a
+  hardened argv through the same host.
+- **Fail closed.** If the tool host cannot start, exploration is skipped (reason `sandbox`) and the
+  draft is made blind. File tools never fall back to running in-process in uid mode. Any failure
+  (`onFailure: "blind"`) yields a draft marked "no repo context"; exploration never throws into
+  drafting. Tool results are redacted before they reach the model or the egress check.
+- **Citation check.** Findings must cite `path:line`. Each citation is checked against the real
+  file, and findings that are uncited or do not verify are dropped. If none survive, the
+  exploration counts as failed.
+- **Budgets.** Turn, token, wall-clock and `maxUsd` caps apply per exploration, under the monthly
+  cap; a spend-headroom check skips exploration when the month is nearly spent.
+
+Rejected alternatives:
+
+- **One loop with a terminal submit tool.** The model would explore and then submit the draft
+  through a `submit_draft` tool. This drops the per-provider structured outputs, the truncation
+  diagnosis and the retry loop, and a failed exploration would take the draft with it.
+- **In-process tools in the container.** Read, Glob and Grep as server-uid handlers rely on path
+  checks alone, so a prompt-injected repo file could aim them at `.env` or other server state. A
+  separate uid keeps the key unreadable even if those checks have a bug.
+
 ## Verifying it's working
 
 ```bash
