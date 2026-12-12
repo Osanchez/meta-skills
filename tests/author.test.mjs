@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { rmSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { authorCandidate, parseAuthorResponse } from '../lib/author.mjs';
 import { buildAuthorMessages } from '../lib/prompt.mjs';
 import { createCandidate, getCandidate } from '../lib/candidates.mjs';
@@ -8,7 +9,7 @@ import { createCandidate, getCandidate } from '../lib/candidates.mjs';
 /** A cleared pre-author gate result. Authoring refuses to make the paid model call without one —
  *  see lib/pre-author-gates.mjs — so every fixture that expects to reach the model carries it. */
 const CLEARED = { pass: true, blocking: [], warnings: [], checks: [], support: 3, daySupport: 2 };
-import { candidatePath, stagingSkillDir } from '../lib/paths.mjs';
+import { candidatePath, stagingSkillDir, SKILLS_DIR } from '../lib/paths.mjs';
 import { randomHex } from './corpus.mjs';
 
 /** Authoring no longer touches git at all — branch creation moved behind approval. Kept as an
@@ -402,4 +403,84 @@ test('a draft of similar work to a rejected one is told the reviewer\'s reason i
   assert.match(prompt, /old-narrow-skill/);
   assert.match(prompt, /only covered one repo/);
   assert.match(prompt, /GENERAL procedure/);
+});
+
+// ---- revise modes: extend / consolidate / correction -------------------------------------------
+
+function liveSkill(name, body, contract) {
+  const dir = join(SKILLS_DIR, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'SKILL.md'), body);
+  if (contract) writeFileSync(join(dir, 'eval-contract.md'), contract);
+  return () => rmSync(dir, { recursive: true, force: true });
+}
+
+async function authorWith(candidate, sessions = []) {
+  let captured = null;
+  const chatCompletion = async ({ messages }) => { captured = messages; return fakeChatResponse(JSON.stringify({ files: goodFiles(candidate.skillName), rationale: 'r' })); };
+  let staged = null;
+  const runGates = async (dir) => { staged = readdirSync(dir); return { overallPass: true, structureScore: 90, passingScore: 85, rows: [] }; };
+  await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions });
+  return { messages: captured, staged };
+}
+
+test('authorCandidate: an extend candidate uses revise mode extend and carries the live eval contract', async (t) => {
+  const name = `ms-test-ext-${randomHex(4)}`;
+  t.after(liveSkill(name, 'LIVE-EXT-BODY marker', '---\nname: x\n---\nLIVE-CONTRACT'));
+  const candidate = createCandidate({ skillName: name, clusterId: 'c-ext', clusterKind: 'extend', preAuthor: CLEARED, reviseTarget: { skill: name, overlap: 0.7 } });
+  t.after(() => cleanup(candidate));
+  assert.equal(candidate.kind, 'revised');
+  const { messages, staged } = await authorWith(candidate);
+  assert.match(messages[0].content, /MODE extend/);
+  assert.match(messages[1].content, /LIVE-EXT-BODY marker/);
+  assert.ok(staged.includes('eval-contract.md'), 'live eval-contract carried into the staged draft');
+});
+
+test('authorCandidate: a consolidate candidate shows every absorbed skill and its contract', async (t) => {
+  const target = `ms-test-tgt-${randomHex(4)}`;
+  const a = `ms-test-abs-a-${randomHex(4)}`;
+  const b = `ms-test-abs-b-${randomHex(4)}`;
+  t.after(liveSkill(target, 'TARGET-BODY'));
+  t.after(liveSkill(a, 'ABSORBED-A-BODY', 'CONTRACT-A must_mention'));
+  t.after(liveSkill(b, 'ABSORBED-B-BODY', 'CONTRACT-B must_mention'));
+  const candidate = createCandidate({ skillName: target, clusterId: `consolidate::${target}`, clusterKind: 'consolidate', absorbs: [a, b] });
+  t.after(() => cleanup(candidate));
+  const { messages } = await authorWith(candidate);
+  assert.match(messages[0].content, /MODE consolidate/);
+  for (const marker of ['ABSORBED-A-BODY', 'CONTRACT-A', 'ABSORBED-B-BODY', 'CONTRACT-B', 'TARGET-BODY']) assert.match(messages[1].content, new RegExp(marker));
+});
+
+test('authorCandidate: a correction:: heal uses mode correction with turn references; a plain heal stays heal', async (t) => {
+  const name = `ms-test-cor-${randomHex(4)}`;
+  t.after(liveSkill(name, 'COR-LIVE-BODY'));
+  const session = {
+    sessionId: 'sess-cor', repoName: 'r', finalizedAt: new Date().toISOString(),
+    steps: [{ tool: 'Skill', input: { skill: name } }],
+    turns: [{ ask: 'do the thing', stepRuns: [[0, 0]] }, { ask: "no, use the staging DB" }],
+  };
+  const cor = createCandidate({ skillName: name, clusterId: `correction::${name}`, clusterKind: 'heal', sourceSessionIds: ['sess-cor'] });
+  t.after(() => cleanup(cor));
+  const r1 = await authorWith(cor, [session]);
+  assert.match(r1.messages[0].content, /MODE correction/);
+  assert.match(r1.messages[1].content, /Correction turn references/);
+
+  const heal = createCandidate({ skillName: name, clusterId: 'heal::x', clusterKind: 'heal' });
+  t.after(() => cleanup(heal));
+  const r2 = await authorWith(heal);
+  assert.match(r2.messages[0].content, /MODE heal/);
+});
+
+test('authorCandidate: a consolidate candidate passes clusterKind and absorbs to runGates', async (t) => {
+  const target = `ms-test-tgt-${randomHex(4)}`;
+  const a = `ms-test-abs-a-${randomHex(4)}`;
+  t.after(liveSkill(target, 'TARGET-BODY'));
+  t.after(liveSkill(a, 'A-BODY', 'CONTRACT-A'));
+  const candidate = createCandidate({ skillName: target, clusterId: `consolidate::${target}`, clusterKind: 'consolidate', absorbs: [a] });
+  t.after(() => cleanup(candidate));
+  let opts = null;
+  const chatCompletion = async () => fakeChatResponse(JSON.stringify({ files: goodFiles(target), rationale: 'r' }));
+  const runGates = async (dir, name, o) => { opts = o; return { overallPass: true, structureScore: 90, passingScore: 85, rows: [] }; };
+  await authorCandidate(candidate.id, { config: testConfig(), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [] });
+  assert.equal(opts.clusterKind, 'consolidate');
+  assert.deepEqual(opts.absorbs, [a]);
 });

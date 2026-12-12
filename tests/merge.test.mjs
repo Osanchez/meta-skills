@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync, writeFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   preflight, DeliveryBlockedError, parseGithubOrgRepo, buildAuthenticatedPushUrl,
-  pushCandidateBranch, openPullRequest, parseDefaultBranch, parsePullRequestUrl,
+  pushCandidateBranch, openPullRequest, parseDefaultBranch, parsePullRequestUrl, pushProposalBranch,
 } from '../lib/merge.mjs';
 import { createCandidate, transition, getCandidate } from '../lib/candidates.mjs';
 import { writeStagedSkill } from '../lib/staging.mjs';
@@ -247,4 +248,111 @@ test('parseDefaultBranch reads origin/HEAD from ls-remote --symref output', () =
 test('parsePullRequestUrl takes the repo from the PR URL, not the cwd', () => {
   assert.deepEqual(parsePullRequestUrl('https://github.com/example-org/web-app/pull/1234'), { repoSlug: 'example-org/web-app', number: '1234' });
   assert.equal(parsePullRequestUrl('https://github.com/example-org/web-app'), null);
+});
+
+// ---- pushProposalBranch: archive and consolidate proposals, in a temp git repo ----
+
+import { openProposal, accept, readProposal } from '../lib/library-proposals.mjs';
+
+function tempLibrary(t, skills) {
+  const root = mkdtempSync(join(tmpdir(), 'ms-proposal-repo-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const g = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.test', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  g('init', '-q', '-b', 'main');
+  for (const s of skills) {
+    mkdirSync(join(root, '.ai-shared', 'skills', s), { recursive: true });
+    writeFileSync(join(root, '.ai-shared', 'skills', s, 'SKILL.md'), `---\nname: ${s}\n---\nbody of ${s}\n`);
+  }
+  g('add', '-A');
+  g('commit', '-q', '-m', 'init');
+  // The pipeline's own commit runs with the ambient identity; give the temp repo one via its config.
+  g('config', 'user.name', 'Fixture');
+  g('config', 'user.email', 'f@example.test');
+  g('config', 'commit.gpgsign', 'false');
+  return { root, g };
+}
+
+const noToken = { delivery: { ghToken: '' }, lifecycle: {} };
+
+test('an archive proposal becomes a branch that MOVES the skill and writes ARCHIVED.json, nothing pushed without a token', async (t) => {
+  const skill = `ms-test-arch-${randomHex(3)}`;
+  const { root, g } = tempLibrary(t, [skill]);
+  const { proposal } = openProposal({ kind: 'archive', skill, reason: 'no fires in 30 days' });
+  accept(proposal.id);
+
+  const out = await pushProposalBranch(readProposal(proposal.id), { config: noToken, repoRoot: root });
+  assert.equal(out.status, 'delivered');
+  assert.equal(out.delivery.branchName, `chore/${skill}_archive_rev1`);
+  assert.equal(out.delivery.pushed, false);
+  assert.match(out.delivery.pushSkippedReason, /GH_TOKEN/);
+  assert.equal(out.delivery.prUrl, null);
+
+  const files = g('ls-tree', '-r', '--name-only', out.delivery.branchName).split('\n');
+  assert.ok(files.includes(`.ai-shared/archive/skills/${skill}/SKILL.md`), 'moved, not copied');
+  assert.ok(!files.some((f) => f.startsWith(`.ai-shared/skills/${skill}/`)), 'gone from the live dir on the branch');
+  const meta = JSON.parse(g('show', `${out.delivery.branchName}:.ai-shared/archive/skills/${skill}/ARCHIVED.json`));
+  assert.equal(meta.proposalId, proposal.id);
+  assert.equal(meta.absorbed_into, null);
+  // main is untouched, so nothing is removed until the PR merges
+  assert.ok(g('ls-tree', '-r', '--name-only', 'main').includes(`.ai-shared/skills/${skill}/SKILL.md`));
+  assert.equal(existsSync(join(WORKTREES_DIR, `chore_${skill}_archive_rev1`)), false, 'worktree cleaned up');
+});
+
+test('a consolidate proposal archives every absorbed skill with absorbed_into, alongside the target revision', async (t) => {
+  const id = randomHex(3);
+  const target = `ms-test-umb-${id}`, a = `ms-test-a-${id}`, b = `ms-test-b-${id}`;
+  const { root, g } = tempLibrary(t, [target, a, b]);
+  const { proposal } = openProposal({ kind: 'consolidate', target, absorbs: [a, b], reason: 'overlap' });
+  accept(proposal.id);
+  const cand = createCandidate({ skillName: target, clusterId: `consolidate::${target}`, clusterKind: 'authoring' });
+  t.after(() => rmSync(stagingSkillDir(cand.id, target), { recursive: true, force: true }));
+  t.after(() => rmSync(candidatePath(cand.id), { force: true }));
+  writeStagedSkill(cand.id, target, [{ path: 'SKILL.md', content: `---\nname: ${target}\n---\numbrella body\n` }]);
+
+  const out = await pushProposalBranch(readProposal(proposal.id), { config: noToken, repoRoot: root, candidate: cand });
+  const br = out.delivery.branchName;
+  assert.equal(br, `chore/${target}_consolidate_rev1`);
+  const files = g('ls-tree', '-r', '--name-only', br).split('\n');
+  assert.ok(files.includes(`.ai-shared/skills/${target}/SKILL.md`), 'target stays live');
+  assert.match(g('show', `${br}:.ai-shared/skills/${target}/SKILL.md`), /umbrella body/);
+  for (const s of [a, b]) {
+    assert.ok(files.includes(`.ai-shared/archive/skills/${s}/ARCHIVED.json`));
+    assert.ok(!files.includes(`.ai-shared/skills/${s}/SKILL.md`));
+    assert.equal(JSON.parse(g('show', `${br}:.ai-shared/archive/skills/${s}/ARCHIVED.json`)).absorbed_into, target);
+  }
+});
+
+test('with a token and openPrOnApprove the proposal branch is pushed and a PR opened through the injected transport; without openPrOnApprove it waits', async (t) => {
+  const skill = `ms-test-arch-${randomHex(3)}`;
+  const { root, g } = tempLibrary(t, [skill]);
+  // a local bare repo stands in for origin so the push is real but offline
+  const bare = mkdtempSync(join(tmpdir(), 'ms-proposal-origin-'));
+  t.after(() => rmSync(bare, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  g('remote', 'add', 'origin', 'https://github.com/example-org/lib.git');
+  const calls = [];
+  const execGithub = (args) => { calls.push(args); return JSON.stringify({ html_url: 'https://github.com/example-org/lib/pull/9' }); };
+  // The authenticated push URL is github.com; redirect it to the bare repo for this test only.
+  g('config', `url.${bare}.insteadOf`, 'https://x-access-token:tok@github.com/example-org/lib.git');
+
+  const p1 = openProposal({ kind: 'archive', skill, reason: 'r' }).proposal;
+  accept(p1.id);
+  const waiting = await pushProposalBranch(readProposal(p1.id), { config: { delivery: { ghToken: 'tok', openPrOnApprove: false } }, repoRoot: root, execGithub, baseBranch: 'main' });
+  assert.equal(waiting.delivery.pushed, true);
+  assert.equal(waiting.delivery.prUrl, null);
+  assert.equal(calls.length, 0);
+
+  // a second delivery of the same skill gets the next rev and, with openPrOnApprove, a PR
+  const again = await pushProposalBranch({ ...readProposal(p1.id) }, { config: { delivery: { ghToken: 'tok', openPrOnApprove: true } }, repoRoot: root, execGithub, baseBranch: 'main' });
+  assert.equal(again.delivery.branchName, `chore/${skill}_archive_rev2`);
+  assert.equal(again.delivery.prUrl, 'https://github.com/example-org/lib/pull/9');
+  assert.ok(calls[0].includes(`chore/${skill}_archive_rev2`));
+});
+
+test('pushProposalBranch refuses a proposal that was not accepted, and touches nothing', async (t) => {
+  const skill = `ms-test-arch-${randomHex(3)}`;
+  const { root, g } = tempLibrary(t, [skill]);
+  const { proposal } = openProposal({ kind: 'archive', skill });
+  await assert.rejects(() => pushProposalBranch(proposal, { config: noToken, repoRoot: root }), DeliveryBlockedError);
+  assert.equal(g('branch', '--list', 'chore/*'), '');
 });

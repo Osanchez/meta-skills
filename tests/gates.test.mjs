@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { rmSync, mkdtempSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runGates } from '../lib/gates.mjs';
@@ -350,4 +350,87 @@ test('the starter template PARSES — it must be a usable starting point, not a 
   assert.equal(spec.kind, 'lift');
   // And it must tell the reader it is not finished.
   assert.match(starterTest('demo'), /REPLACE EVERYTHING IN ANGLE BRACKETS/);
+});
+
+// ---- absorbed-into (consolidate candidates only) and the failed-agent note ----
+
+function absorbedSkillsDir(t, skills) {
+  const root = mkdtempSync(join(tmpdir(), 'ms-absorbed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [name, { body, mention }] of Object.entries(skills)) {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), body);
+    if (mention) {
+      writeFileSync(join(dir, 'eval-contract.md'), [
+        '---', `skill: ${name}`, 'type: action', 'mutation: false', '---', '', `# ${name} eval contract`, '',
+        '## trigger', '```yaml', 'should_fire:', '  - run it', 'must_not_fire:', '  - unrelated', '```', '',
+        '## case: say-it', '```yaml', 'trigger: fire', 'task: do the thing', 'must_mention:', `  - ${mention}`, '```',
+        '```trace', `skill: ${name}`, `> ${mention}`, '```',
+        '```counter', `skill: ${name}`, '> something else entirely', '```', '',
+      ].join('\n'));
+    }
+  }
+  return root;
+}
+
+async function gateConsolidate(t, skills, absorbs) {
+  const candidateId = `test-${randomHex(4)}`;
+  const skillName = `ms-test-umbrella-${randomWord()}`;
+  t.after(() => rmSync(stagingSkillDir(candidateId, skillName), { recursive: true, force: true }));
+  const draft = goodSkillFor(skillName);
+  const { dir } = writeStagedSkill(candidateId, skillName, [{ path: 'SKILL.md', content: draft }]);
+  const skillsDir = absorbedSkillsDir(t, skills);
+  const result = await runGates(dir, skillName, { clusterKind: 'consolidate', absorbs, skillsDir });
+  return { result, row: result.rows.find((r) => r.id === 'absorbed-into'), draft };
+}
+
+test('absorbed-into passes when the draft carries the absorbed skill body and its must_mention', async (t) => {
+  const draft = goodSkillFor('placeholder-x');
+  const { row, result } = await gateConsolidate(t, {
+    'old-one': { body: draft, mention: 'structured summary' },
+  }, ['old-one']);
+  assert.equal(row.pass, true, JSON.stringify(row));
+  assert.equal(row.coverage[0].skill, 'old-one');
+  assert.equal(result.overallPass, true);
+});
+
+test('absorbed-into fails naming the skill whose must_mention the draft never matches', async (t) => {
+  const draft = goodSkillFor('placeholder-x');
+  const { row, result } = await gateConsolidate(t, {
+    'old-one': { body: draft, mention: 'structured summary' },
+    'old-two': { body: draft, mention: 'zzz-never-in-the-draft' },
+  }, ['old-one', 'old-two']);
+  assert.equal(row.pass, false);
+  assert.ok(row.findings.some((f) => f.startsWith('old-two:') && f.includes('zzz-never-in-the-draft')));
+  assert.ok(!row.findings.some((f) => f.startsWith('old-one:')));
+  assert.equal(result.overallPass, false, 'the gate is blocking');
+});
+
+test('absorbed-into fails when too little of the absorbed body is carried over, or the skill is missing', async (t) => {
+  const { row } = await gateConsolidate(t, {
+    'unrelated': { body: '---\nname: unrelated\n---\n\nQuasar telescope calibration ephemeris nebula parallax spectrograph.\n' },
+  }, ['unrelated', 'ghost']);
+  assert.equal(row.pass, false);
+  assert.match(row.findings.find((f) => f.startsWith('unrelated:')), /carried over/);
+  assert.match(row.findings.find((f) => f.startsWith('ghost:')), /not found/);
+});
+
+test('no absorbed-into row for a candidate that is not a consolidation', async (t) => {
+  const candidateId = `test-${randomHex(4)}`;
+  const skillName = `ms-test-plain-${randomWord()}`;
+  t.after(() => rmSync(stagingSkillDir(candidateId, skillName), { recursive: true, force: true }));
+  const { dir } = writeStagedSkill(candidateId, skillName, [{ path: 'SKILL.md', content: goodSkillFor(skillName) }]);
+  const result = await runGates(dir, skillName, { absorbs: ['x'] });
+  assert.equal(result.rows.find((r) => r.id === 'absorbed-into'), undefined);
+});
+
+test('Tier 3 row names the failed agent run instead of saying lift is not measured', async () => {
+  const { behavioralEvalRow } = await import('../lib/gates.mjs');
+  const failed = behavioralEvalRow('x', { liftMeasured: false, agentFailure: { invalidRuns: 3, error: 'auth: no key' } });
+  assert.equal(failed.note, 'the agent runs failed: auth: no key');
+  const noError = behavioralEvalRow('x', { liftMeasured: false, agentFailure: { invalidRuns: 3, error: null } });
+  assert.equal(noError.note, 'the agent runs failed: unknown error');
+  const plain = behavioralEvalRow('x', { liftMeasured: false, agentFailure: null });
+  assert.match(plain.note, /Lift is not measured yet/);
 });

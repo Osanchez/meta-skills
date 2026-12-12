@@ -218,3 +218,24 @@ test('the actionable filter drops finished history but listCandidates() still re
     assert.ok(ACTIONABLE_STATUSES.includes(c.status), `${c.status} is not something a person can act on`);
   }
 });
+
+test('determineKind: extend and consolidate clusters are always revised', () => {
+  assert.equal(determineKind('write-skill-contract', 'extend'), 'revised');
+  assert.equal(determineKind(`brand-new-${randomHex(4)}`, 'consolidate'), 'revised');
+});
+
+test('createCandidate records reviseTarget and absorbs, and omits them otherwise', (t) => {
+  const skillName = `ms-test-ext-${randomHex(4)}`;
+  const ids = [];
+  t.after(() => cleanup(ids));
+  const ext = createCandidate({ skillName, clusterId: 'c-ext', clusterKind: 'extend', reviseTarget: { skill: skillName, overlap: 0.7 } });
+  ids.push(ext.id);
+  assert.equal(ext.kind, 'revised');
+  assert.deepEqual(ext.reviseTarget, { skill: skillName, overlap: 0.7 });
+  assert.equal('absorbs' in ext, false);
+  const con = createCandidate({ skillName, clusterId: `consolidate::${skillName}`, clusterKind: 'consolidate', absorbs: ['a-one', 'b-two'] });
+  ids.push(con.id);
+  assert.deepEqual(con.absorbs, ['a-one', 'b-two']);
+  assert.equal('reviseTarget' in con, false);
+  assert.equal(getCandidate(con.id).absorbs.length, 2);
+});

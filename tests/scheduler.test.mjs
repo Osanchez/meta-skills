@@ -153,3 +153,159 @@ test('a FAILED candidate does not claim its cluster — the unattended path may 
     assert.equal(claimsCluster({ status }), true, `${status} still claims its cluster`);
   }
 });
+
+// ---- jobCluster: correction heals, extend, one revision in flight ------------------------------
+import { jobCluster, jobLibraryLifecycle, PIPELINE, overlapComponents } from '../lib/scheduler.mjs';
+import { createCandidate, listCandidates } from '../lib/candidates.mjs';
+import { listProposals, openProposal, dismiss } from '../lib/library-proposals.mjs';
+
+const wipeCandidates = () => { for (const c of listCandidates()) rmSync(`${process.env.METASKILLS_STATE_DIR}/candidates/${c.id}.json`, { force: true }); };
+const wipeProposals = () => rmSync(`${process.env.METASKILLS_STATE_DIR}/library-proposals`, { recursive: true, force: true });
+const quiet = () => { const lines = []; return { lines, log: (l) => lines.push(l) }; };
+const corrCfg = (over = {}) => testConfig({
+  corrections: { enabled: true, windowTurns: 1, minSessions: 2, minRate: 0.25, createCandidates: true, ...over },
+});
+const corrSession = (id) => ({
+  sessionId: id, finalizedAt: new Date().toISOString(), repoName: 'r', outcome: 'success',
+  steps: [{ tool_name: 'Skill', tool_input: { skill: 'deploy-helper' } }],
+  turns: [
+    { ask: 'deploy it', pasted: false, stepRuns: [[0, 0]], reply: null },
+    { ask: 'no, use the staging DB', pasted: false, stepRuns: [], reply: null },
+  ],
+});
+const SESSIONS = [corrSession('s1'), corrSession('s2')];
+
+test('jobCluster: correction heal creates a heal candidate on the skill by default', async () => {
+  wipeCandidates();
+  const { log, lines } = quiet();
+  const r = await jobCluster({ log, config: corrCfg(), sessions: SESSIONS, skillNames: ['deploy-helper'] });
+  const c = listCandidates().filter((x) => x.clusterId === 'correction::deploy-helper');
+  assert.equal(c.length, 1);
+  assert.equal(c[0].skillName, 'deploy-helper');
+  assert.equal(c[0].clusterKind, 'heal');
+  assert.equal(r.correctionCreated, 1);
+  // Re-running does not duplicate it.
+  await jobCluster({ log, config: corrCfg(), sessions: SESSIONS, skillNames: ['deploy-helper'] });
+  assert.equal(listCandidates().filter((x) => x.clusterId === 'correction::deploy-helper').length, 1);
+  assert.ok(lines.some((l) => /correction heal/.test(l)));
+  wipeCandidates();
+});
+
+test('jobCluster: createCandidates false is report-only, with logged counts', async () => {
+  wipeCandidates();
+  const { log, lines } = quiet();
+  const r = await jobCluster({ log, config: corrCfg({ createCandidates: false }), sessions: SESSIONS, skillNames: ['deploy-helper'] });
+  assert.equal(listCandidates().filter((x) => x.clusterId.startsWith('correction::')).length, 0);
+  assert.equal(r.correctionHeals, 1);
+  assert.equal(r.correctionCreated, 0);
+  assert.ok(lines.some((l) => /report-only correction::deploy-helper/.test(l)));
+});
+
+test('jobCluster: an open revision on the skill defers the correction heal', async () => {
+  wipeCandidates();
+  const open = createCandidate({ skillName: 'deploy-helper', clusterId: 'canary::deploy-helper', clusterKind: 'heal' });
+  const { log, lines } = quiet();
+  const r = await jobCluster({ log, config: corrCfg(), sessions: SESSIONS, skillNames: ['deploy-helper'] });
+  assert.equal(listCandidates().filter((x) => x.clusterId.startsWith('correction::')).length, 0);
+  assert.equal(r.deferredOpenRevision, 1);
+  assert.ok(lines.some((l) => /deferred: open revision exists for deploy-helper/.test(l)));
+  assert.ok(open.id);
+  wipeCandidates();
+});
+
+test('jobCluster: a redirect creates an extend candidate on the live skill, unless one is open', async () => {
+  wipeCandidates();
+  const authoring = await import('../lib/cluster.mjs');
+  const cluster = { clusterId: 'shape::x', kind: 'authoring', sessionIds: ['s1'], occurrences: 3 };
+  const gate = { pass: true, blocking: [], checks: [], reviseTarget: { skill: 'deploy-helper', overlap: 0.7 } };
+  const cfg = testConfig({ clustering: { authoring: { minOccurrences: 1, windowDays: 30 }, heal: { minFailures: 99, windowDays: 30 } } });
+  const orig = authoring.detectAuthoringCandidates;
+  assert.equal(typeof orig, 'function');
+  // Drive the extend path through a session set that clusters on its own is brittle, so stand in
+  // for the detector's output via the gate seam only when the real detector finds the cluster.
+  const { log } = quiet();
+  const sessions = [1, 2, 3].map((i) => ({
+    sessionId: `a${i}`, finalizedAt: new Date().toISOString(), repoName: 'r', outcome: 'success',
+    steps: [{ tool_name: 'Bash', tool_input: { command: 'npm run build' } }, { tool_name: 'Edit', tool_input: { file_path: '/a.js' } }],
+  }));
+  const detected = await authoring.detectAuthoringCandidates(sessions, cfg);
+  assert.ok(detected.length >= 1, 'fixture must cluster');
+  const r = await jobCluster({ log, config: cfg, sessions, preAuthorFn: () => gate, skillNames: [] });
+  const ext = listCandidates().filter((x) => x.clusterKind === 'extend');
+  assert.equal(ext.length, 1);
+  assert.equal(ext[0].skillName, 'deploy-helper');
+  assert.equal(r.extended, 1);
+  wipeCandidates();
+});
+
+// ---- library-lifecycle -------------------------------------------------------------------------
+
+test('library-lifecycle is registered in PIPELINE, JOB_DESCRIPTIONS and JOB_HANDLERS, spends nothing', () => {
+  assert.equal(PIPELINE['library-lifecycle'].spends, false);
+  assert.ok(JOB_DESCRIPTIONS['library-lifecycle']);
+  assert.equal(typeof JOB_HANDLERS['library-lifecycle'], 'function');
+  assert.match(JOB_DESCRIPTIONS['library-lifecycle'].note, /never archives/i);
+});
+
+test('overlapComponents groups connected pairs', () => {
+  assert.deepEqual(overlapComponents([{ a: 'a', b: 'b' }, { a: 'b', b: 'c' }, { a: 'x', b: 'y' }]), [['a', 'b', 'c'], ['x', 'y']]);
+});
+
+test('jobLibraryLifecycle opens archive + consolidate proposals, is idempotent, snoozes, withdraws, never archives', async () => {
+  wipeProposals();
+  const now = new Date('2026-12-11T00:00:00Z');
+  const rec = (name, over = {}) => ({ name, present: true, status: 'draft', trigger_count: 0, last_triggered_at: null, ...over });
+  const records = [
+    rec('old-unused'),
+    rec('fresh-unused'),
+    rec('pinned-unused', { status: 'pinned' }),
+    rec('busy', { trigger_count: 5, last_triggered_at: '2026-12-10T00:00:00Z' }),
+  ];
+  const skillText = (d) => `---\nname: x\ndescription: ${d}\n---\n${d}\n`;
+  const bodies = {
+    'old-unused': skillText('rotate quarterly signing keys for vault'),
+    'fresh-unused': skillText('compile spreadsheets into charts'),
+    'pinned-unused': skillText('draft legal memos for clients'),
+    busy: skillText('open a pull request with changelog'),
+  };
+  const gitDates = (s) => (s === 'fresh-unused' ? { addedAt: '2026-12-05T00:00:00Z' } : { addedAt: '2026-01-01T00:00:00Z' });
+  const { log } = quiet();
+  const args = { log, config: { lifecycle: { staleDays: 30 }, consolidate: {} }, now, records, bodies, gitDates, mergedCandidates: [] };
+  const r1 = await jobLibraryLifecycle(args);
+  const archives = listProposals({ kind: 'archive' });
+  assert.deepEqual(archives.map((p) => p.skill), ['old-unused']);
+  assert.equal(r1.archiveOpened, 1);
+  assert.equal(r1.stale, 1);
+  assert.equal(r1.exempt, 1);
+  assert.equal(archives[0].status, 'open');
+  // Idempotent.
+  assert.equal((await jobLibraryLifecycle(args)).archiveOpened, 0);
+  // Dismissed + snoozed: not reopened.
+  dismiss(archives[0].id, { now });
+  assert.equal((await jobLibraryLifecycle(args)).archiveOpened, 0);
+  // Revival withdraws an open proposal.
+  wipeProposals();
+  await jobLibraryLifecycle(args);
+  const revived = records.map((x) => (x.name === 'old-unused' ? { ...x, trigger_count: 1, last_triggered_at: '2026-12-09T00:00:00Z' } : x));
+  const r3 = await jobLibraryLifecycle({ ...args, records: revived });
+  assert.equal(r3.withdrawn, 1);
+  assert.equal(listProposals({ kind: 'archive' })[0].status, 'withdrawn');
+  wipeProposals();
+});
+
+test('jobLibraryLifecycle opens a consolidate proposal for overlapping skills and never absorbs a pinned one', async () => {
+  wipeProposals();
+  const now = new Date('2026-12-11T00:00:00Z');
+  const rec = (name, over = {}) => ({ name, present: true, status: 'draft', trigger_count: 1, last_triggered_at: '2026-12-10T00:00:00Z', ...over });
+  const d = 'summarize weekly sales pipeline numbers into a report for leadership';
+  const skillText = (x) => `---\nname: x\ndescription: ${x}\n---\n${x}\n`;
+  const bodies = { 'sales-a': skillText(d), 'sales-b': skillText(d), other: skillText('rotate vault signing keys') };
+  const records = [rec('sales-a', { status: 'pinned' }), rec('sales-b', { trigger_count: 9 }), rec('other')];
+  const { log } = quiet();
+  const r = await jobLibraryLifecycle({ log, config: { consolidate: { minOverlap: 0.45, maxGroup: 4 } }, now, records, bodies, gitDates: () => ({}), mergedCandidates: [] });
+  const props = listProposals({ kind: 'consolidate' });
+  assert.equal(r.consolidateOpened, 1);
+  assert.equal(props[0].target, 'sales-a'); // pinned is the target even though sales-b fired more
+  assert.deepEqual(props[0].absorbs, ['sales-b']);
+  wipeProposals();
+});
