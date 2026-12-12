@@ -57,7 +57,36 @@ grades only the open-ended output that a script cannot check. The judge may come
 model family as the agent it grades. Every result records that (`familyCheck` is `same`,
 `different` or `agent-family-unknown`), so you can see it and discount it.
 
+A run in which the agent itself failed (for example, the provider rejected a call) is never
+counted as a measurement, and it blocks approval until the cause is fixed and the tests are rerun.
+You can run a drafted skill's tests from the Review page before approving it.
+
 <!-- TODO demo results -->
+
+## Keeping the library healthy
+
+Some upkeep runs on its own, and every change still waits for a person.
+
+- **Fixes from your corrections.** When you push back on the agent right after a skill fired
+  ("no", "stop", "don't", "I said ...", "undo that"), that is recorded as a turn reference, not as
+  your text. A skill corrected in at least 2 sessions and at least 25% of the sessions where it
+  fired gets a fix draft (a heal candidate) for you to review. On by default. The detector's word
+  list is not yet tuned against labelled data, so it will miss some corrections and flag some
+  that are not.
+- **No learning from dead ends.** Drafting prompts carry a do-not-capture list (one machine's setup
+  problems, "this tool does not work" claims, transient errors, one-off ticket ids). A final-run
+  gate also blocks a draft when most of its source sessions ended on a failing test or build.
+- **Stale skills.** A skill with no real fire for 30 days is proposed for archiving. Accepting
+  the proposal opens a branch that moves the skill to `.ai-shared/archive/skills/`. Nothing is ever
+  deleted, and reverting the PR restores it. The weekly `library-lifecycle` job ships disabled.
+- **Revise instead of duplicate.** A draft that nearly copies a live skill becomes a revision of
+  that skill. Groups of overlapping skills get a merge (consolidate) proposal, and a gate checks
+  the umbrella skill still covers everything it absorbs.
+- **Revision windows.** Each merged revision is scored only on sessions between its merge and the
+  next revision, and the skills view shows whether a skill was used again after a revision.
+  A revision with no uses yet is shown as untouched, not as passing.
+
+Some upkeep ideas were inspired by Hermes Agent by Nous Research (MIT); the implementation here is independent.
 
 ## Safety by design
 

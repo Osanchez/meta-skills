@@ -23,6 +23,7 @@ import { skillRecord, skillSchema } from '../skillSearch.js';
 import { useEvalQueue, liveEntryFor } from '../hooks/useEvalQueue.js';
 import { InstallSummary } from '../components/InstallDialog.jsx';
 import { formatTimestamp, formatUtc } from '../time.js';
+import { LifecycleBadge, RevisionBadge, CorrectionsNote, lifecycleLabel } from '../components/LibraryLifecycle.jsx';
 
 function rel(iso) {
   return formatTimestamp(iso, { fallback: '' });
@@ -266,6 +267,24 @@ function skillColumns({ installs, observedSessions }) {
       id: 'last-used', label: 'Last used', width: 165,
       value: (s) => s.usage?.lastUsedAt ?? null,
       render: (s) => <span className="whitespace-nowrap text-muted" title={formatUtc(s.usage?.lastUsedAt)}>{s.usage?.lastUsedAt ? rel(s.usage.lastUsedAt) : '—'}</span>,
+    },
+    {
+      id: 'lifecycle', label: 'Lifecycle', width: 150, filter: 'values', defaultFilter: true, quickFilter: true,
+      title: 'stale: no real use for a long time. no evidence yet: never seen firing and still young. active: used recently. Advisory only: nothing is archived without your approval (see Library proposals on the Review page).',
+      value: (s) => lifecycleLabel(s.lifecycle),
+      render: (s) => <LifecycleBadge lifecycle={s.lifecycle} />,
+    },
+    {
+      id: 'revision-use', label: 'After revision', width: 210,
+      title: 'The newest revision made through the pipeline, and whether any session used the skill since.',
+      value: (s) => (s.revisionInfo ? (s.revisionInfo.invocations > 0 ? 'used again' : 'not used since') : null),
+      render: (s) => <RevisionBadge revisionInfo={s.revisionInfo} />,
+    },
+    {
+      id: 'corrections', label: 'Corrected after firing', width: 210,
+      title: 'Sessions where the user redirected the agent in the turn after this skill fired, out of the sessions that used it in the recent window.',
+      value: (s) => (s.corrections ? s.corrections.sessions : null),
+      render: (s) => <CorrectionsNote corrections={s.corrections} />,
     },
     {
       id: 'changed', label: 'Changed', width: 165,
@@ -1264,6 +1283,13 @@ function Tier3Verdict({ t3, name }) {
           exactly like a current one. That is the failure the stamp exists to prevent, so it
           goes above the numbers rather than beside them — a reader who takes the verdict at
           face value must not have to scroll to learn it is answering a retired question. */}
+      {t3.agentFailure && !t3.agentFailure.partial && (
+        <p className="rounded border border-bad/40 bg-bad/10 px-2 py-1 text-[11px] text-bad">
+          The agent runs failed: {t3.agentFailure.error ?? 'unknown error'}
+          {t3.agentFailure.invalidRuns != null ? ` (${t3.agentFailure.invalidRuns} run${t3.agentFailure.invalidRuns === 1 ? '' : 's'} produced nothing to grade)` : ''}.
+          Nothing was measured, so fix the cause and run it again.
+        </p>
+      )}
       {t3.specStale === true && (
         <p className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-warn">
           STALE. This result was graded against an older version of the test (its task or checks

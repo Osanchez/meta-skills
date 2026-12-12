@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { QueueControl } from '../components/MeasurementQueue.jsx';
 import { Card, Loading } from '../components/ui.jsx';
 import { UnservedWorkWidget } from './UnservedWork.jsx';
+import { StaleSkillsWidget, RevisionsNotUsedWidget } from '../components/LibraryWidgets.jsx';
 import {
   Stat, SkillQuality, ScoreTrend, WorkTypes, FeatureAreas, CandidatesByStatus, CaptureHealth,
 } from './panels.jsx';
@@ -175,6 +176,23 @@ export const WIDGETS = {
     needs: ['skills'],
     default: { on: true, order: 10, w: 12, h: 10, minW: 4, minH: 5 },
     Component: SkillQuality,
+  },
+  'stale-skills': {
+    group: 'Library',
+    title: 'Stale skills',
+    blurb: 'Skills with no recorded real use for a long time. Advisory: the Review page proposes archiving, and nothing moves until you accept.',
+    // Self-contained: reads /api/skills itself (lifecycle lives there, not in the shared skills source).
+    needs: [],
+    default: { on: true, order: 12, w: 6, h: 7, minW: 3, minH: 4 },
+    Component: StaleSkillsWidget,
+  },
+  'revisions-unused': {
+    group: 'Library',
+    title: 'Revisions not yet used',
+    blurb: 'Skills revised through the pipeline whose newest revision no session has used yet, oldest first.',
+    needs: [],
+    default: { on: true, order: 13, w: 6, h: 7, minW: 3, minH: 4 },
+    Component: RevisionsNotUsedWidget,
   },
 };
 

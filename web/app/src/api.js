@@ -165,6 +165,11 @@ export const api = {
   // Polled while a Tier-3 run is in flight so the UI can show live status instead of predicting
   // how long the run will take.
   run: (runId) => fetch(`/api/runs/${runId}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  // Library proposals (archive / consolidate). Accepting never removes anything by itself: archive
+  // opens a branch that moves the skill, consolidate creates a draft. `days` omitted = server default.
+  proposals: (scope) => req(`/api/proposals${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`),
+  acceptProposal: (id) => req(`/api/proposals/${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({}) }),
+  dismissProposal: (id, days) => req(`/api/proposals/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: JSON.stringify(days ? { days } : {}) }),
   approve: (id) => req(`/api/candidates/${id}/approve`, { method: 'POST' }),
   // `reasonCode` is one of the fixed reasons from /api/rejections; it decides what happens to later
   // drafts of similar work. `note` is optional except for "other".

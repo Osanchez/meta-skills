@@ -18,6 +18,8 @@ import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems, schemaOf } from '../search.js';
 import { skillRecord, skillSchema, useSkillCatalog } from '../skillSearch.js';
 import { formatTimestamp } from '../time.js';
+import { CandidateChips, CanaryNote, candidateMode } from '../components/LibraryLifecycle.jsx';
+import { LibraryProposals } from '../components/LibraryProposals.jsx';
 
 const TONE = { awaiting_review: 'accent', approved: 'ok', rejected: 'bad', failed: 'bad', gated: 'warn', superseded: 'muted' };
 
@@ -41,6 +43,7 @@ function CandidateCard({ c, onOpen }) {
             <Pill tone={CANDIDATE_TERMS[c.status]?.tone || TONE[c.status] || 'muted'}>{c.status}</Pill>
           </span>
         </div>
+        <CandidateChips c={c} />
         <div className="mt-2 text-sm text-muted">
           {g ? `Structure ${g.structureScore}/100 · free checks ${g.overallPass ? 'pass' : 'FAIL'}` : 'not checked yet'}
           <DuplicateNote gateResult={g} />
@@ -800,8 +803,12 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
             <h2 className="truncate font-display text-2xl font-semibold text-ink">{c.skillName}</h2>
             <Pill tone={TONE[c.status] || 'muted'}>{c.status.replace(/_/g, ' ')}</Pill>
           </div>
-          <span className="shrink-0 text-xs text-muted">{c.kind} · rev {c.rev} · {rel(c.updatedAt)}</span>
+          <span className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-muted">
+            <CandidateChips c={c} />
+            <span>{c.kind} · rev {c.rev} · {rel(c.updatedAt)}</span>
+          </span>
         </div>
+        {c.canary ? <div className="mt-2"><CanaryNote canary={c.canary} /></div> : null}
         <div className="mt-3">
           <HealthStrip score={data.score} category={data.skill?.category} revision={c.rev}
             safetyBlocked={data.score?.safetyBlocked} safetyPatterns={data.score?.safetyPatterns} />
@@ -820,6 +827,21 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
           </div>
         </div>
       </Card>
+
+      {candidateMode(c) === 'correction' ? (
+        <Card>
+          <SectionTitle info="People redirected the agent in the turn right after this skill fired (for example 'no, not that' or 'undo'). The author is shown the step the skill ran in and the correcting turn, with secrets already removed.">
+            Why this fix was drafted
+          </SectionTitle>
+          <p className="mt-2 text-sm text-muted">
+            In {(c.sourceSessionIds ?? []).length || 'several'} recorded session{(c.sourceSessionIds ?? []).length === 1 ? '' : 's'}, the user redirected the agent right after
+            {' '}<span className="text-ink">{c.reviseTarget || c.skillName}</span> fired. The correcting turn of each session was given to the author as the evidence.
+          </p>
+          {(c.sourceSessionIds ?? []).length ? (
+            <p className="mt-1 break-all text-xs text-muted">Sessions: {c.sourceSessionIds.join(', ')}</p>
+          ) : null}
+        </Card>
+      ) : null}
 
       {c.brief ? (
         <Card>
@@ -854,7 +876,11 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
         {!a?.canApprove && (
           <ul className="mt-1.5 space-y-0.5">
             {(a?.checks ?? []).filter((k) => !k.pass).map((k) => (
-              <li key={k.id} className="text-xs text-muted">· {k.label}</li>
+              <li key={k.id} className="text-xs text-muted">
+                · {k.label}
+                {/* A Tier 3 run whose agents errored says why, instead of reading as "never run". */}
+                {k.id === 'tier3' && /agent runs failed/.test(k.detail || '') ? <span className="text-bad"> — {k.detail}</span> : null}
+              </li>
             ))}
           </ul>
         )}
@@ -1919,6 +1945,7 @@ export default function Review() {
 
       {tab === 'review' && (
         <>
+          <LibraryProposals />
           {(hiddenHistory > 0 || showHistory) && (
             <div className="flex items-center justify-between rounded-xl2 border border-hair px-3 py-2 text-xs text-muted">
               <span>

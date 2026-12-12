@@ -145,6 +145,35 @@ Settings writes `GH_TOKEN` to `.env` (mode 0600). A save takes effect immediatel
 round-trip: `GET /api/settings` returns presence and a last-4 fingerprint, not the token. Values
 must be single-line.
 
+## Library upkeep
+
+Defaults in `config.default.json`, each with a `_note`. None of these are measured results; the
+thresholds are first guesses.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `corrections.enabled` | `true` | Turn correction detection on or off |
+| `corrections.windowTurns` | `1` | User turns after a skill fired that can count as a correction |
+| `corrections.minSessions` | `2` | Corrected sessions a skill needs before a heal is raised |
+| `corrections.minRate` | `0.25` | Corrected sessions as a share of sessions where the skill fired |
+| `corrections.createCandidates` | `true` | `false` makes it report-only: counted and logged, no draft created |
+| `clustering.heal.windowDays` | `30` | Sessions older than this are ignored by correction heals (shared with failure heals) |
+| `clustering.reviseInPlace.enabled` | `true` | Revise a near-copied live skill (an `extend` candidate) instead of authoring a duplicate |
+| `clustering.reviseInPlace.minOverlap` | `0.6` | Overlap with a live skill at or above which the draft redirects to a revision |
+| `clustering.preAuthor.deadEnd.enabled` | `true` | Turn the `final-run` gate on or off |
+| `clustering.preAuthor.deadEnd.maxFailedShare` | `0.5` | Blocks a cluster when this share of sessions with a verdict ended on a failing test or build. No verdicts is a warning, never a pass |
+| `lifecycle.staleDays` | `30` | Days without a real fire before a skill is proposed for archiving |
+| `lifecycle.snoozeDays` | `90` | How long a dismissed proposal stays quiet |
+| `lifecycle.archiveDir` | `.ai-shared/archive/skills` | Where an approved archive moves a skill (restorable, never deleted) |
+| `consolidate.minOverlap` | `0.45` | Pairwise overlap needed to group skills for a merge proposal |
+| `consolidate.maxGroup` | `4` | Largest group proposed; bigger groups are skipped |
+| `consolidate.minContainment` | `0.8` | One-way containment split between a nested skill and a true overlap; also the share of an absorbed skill the umbrella draft must carry |
+| `scheduler.jobs.library-lifecycle.enabled` | `false` | The weekly job that opens archive and merge proposals |
+| `scheduler.jobs.library-lifecycle.cron` | `0 9 * * 1` | Mondays at 09:00 |
+
+`canary.minSamples` (3) and `canary.failureRateThreshold` (0.5) now apply per revision window.
+Pinned skills are never proposed for archiving or absorbed.
+
 ## Pipeline thresholds
 
 Clustering, pre-author gates, canary and gate settings are in `config.default.json`, each with a

@@ -337,6 +337,69 @@ does **not** revert or touch the live skill itself. Whether to actually roll bac
 same as whether to promote in the first place: the tiered-graduation rule that nothing self-activates
 applies to the rollback direction too, not just the forward one.
 
+## Library upkeep
+
+Five features keep the library from rotting. Each one proposes or drafts; none changes the live
+library without a person approving. Some ideas were inspired by Hermes Agent by Nous Research (MIT);
+the code and prompt wording here are independent. No measured results exist for any of this yet.
+
+### Correction signals
+
+*Why.* Pushback right after a skill fired is cheap evidence that the skill misled the agent.
+*How.* `lib/corrections.mjs` matches the opening of a user turn within `windowTurns` of a library
+skill's fire against five word classes (stop, negate, don't, undo, redirect). Pasted turns and
+follow-ups are skipped, and a bare "no" after the agent asked a question is an answer, not a
+correction. It stores turn indexes, never the text; evidence is re-read from the session at
+authoring time. A skill that meets `minSessions` and `minRate` gets a `correction::<skill>` heal
+draft. Sessions with no stored turns are counted apart and left out of the rate.
+*Limits.* The lexicon is not tuned against labelled data, and 25% / 2 sessions are first guesses.
+Correlation is not cause: the user may have redirected for a reason unrelated to the skill.
+Drafts are reviewed like any other.
+
+### Dead ends
+
+*Why.* A skill written from failed work teaches the failure. *How.* `lib/capture-rules.mjs` holds one
+list, `DO_NOT_CAPTURE`, rendered into every authoring and revise prompt, so what the model is told
+cannot drift from what a reviewer checks. Failed attempts may still appear as pitfalls. The enforced
+counterpart is the `final-run` pre-author gate: it looks at each session's last conclusive test or
+build and blocks when the failed share reaches `maxFailedShare`. *Limits.* The prompt rule is advice,
+not enforcement. The gate sees only sessions that ran a recognised test runner; with none it warns
+"unmeasured". Heal, brief and consolidate drafts are exempt from pre-author gates.
+
+### Stale skills and archiving
+
+*Why.* Unused skills still cost routing attention. *How.* `lib/skill-lifecycle.mjs` is pure: pinned and
+referenced skills are exempt; a skill whose last real fire is more than `staleDays` old is stale; one
+that never fired is stale only once its added/last-revised date is that old. The
+`library-lifecycle` job opens one archive proposal per newly stale skill (`lib/library-proposals.mjs`)
+and withdraws it if the skill fires again. Accepting a proposal pushes a branch that `git mv`s the
+skill to `lifecycle.archiveDir` and writes `ARCHIVED.json`; the skill stays live until that PR
+merges, and reverting restores it. Dismissing snoozes for `snoozeDays`. *Limits.* Usage is seen in
+recorded sessions only, so a skill used on a machine without the capture hooks can look stale (the
+caveat travels with every stale result). The job ships disabled.
+
+### Revise instead of duplicate, and merging
+
+*Why.* Two near-identical skills split routing and drift apart. *How.* When the novelty check finds a
+live skill at or above `reviseInPlace.minOverlap`, the gate redirects instead of blocking and the
+draft becomes an `extend` revision of that skill (a pending draft never redirects, and an open heal
+on the same skill defers the extend). Only one revision per skill is in flight at a time. The
+lifecycle job also groups overlapping live skills into `consolidate` proposals; accepting one creates
+a candidate that is authored, gated and approved normally. The `absorbed-into` gate verifies, not
+trusts, that the umbrella matches every absorbed skill's `must_mention` patterns and carries at least
+`minContainment` of its body; delivery adds the archive moves. *Limits.* Overlap is a text
+measure and can group skills that differ in intent. Review each merge.
+
+### Revision windows
+
+*Why.* A skill's score should describe the version that earned it. *How.* `lib/skill-revisions.mjs`
+derives, from merged candidates, numbered revisions each with a window from its merge to the next
+one. The canary scores only sessions inside the window. Zero uses in an open window is
+`untouched`; a closed window is `superseded`, keeps its numbers, and never raises a heal. "Used
+again after revision" counts sessions in the window that invoked the skill. *Limits.* Only
+pipeline merges are revisions; hand edits are invisible. Nothing is stored, so every number is
+recomputed from candidates and sessions.
+
 ## Tokens and the usage meter
 
 The Settings tab edits `GH_TOKEN` directly, writing it to
