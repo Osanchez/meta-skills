@@ -192,3 +192,21 @@ test('chat writes a row with the canonical provider id and a costBasis matching 
   assert.equal(typeof row.costUsdComputed, 'number');
   assert.equal('costUsdReported' in row, false);
 });
+
+test('egress guard scans function_result and function_call arguments', async () => {
+  const key = 'sk-ant-' + 'a'.repeat(40);
+  const base = { role: 'user', content: 'go' };
+  const call = { type: 'function_call', id: 'c1', name: 'Read', arguments: {} };
+  for (const hist of [
+    [userStep('go'), call, { type: 'function_result', name: 'Read', call_id: 'c1', result: `leaked ${key}` }],
+    [userStep('go'), { ...call, arguments: { path: key } }, { type: 'function_result', name: 'Read', call_id: 'c1', result: 'ok' }],
+  ]) {
+    const client = stubClient(done());
+    await assert.rejects(
+      () => turn({ system: 's', history: hist, tools: [], maxTokens: 10 }, { client, model: 'stub-model', recordUsage: false }),
+      (e) => e?.name === 'EgressBlockedError',
+    );
+    assert.equal(client.calls.length, 0, 'nothing sent');
+  }
+  void base;
+});

@@ -8,6 +8,7 @@
  */
 
 import { BudgetExceededError, assertWithinBudget } from '../../lib/usage.mjs';
+import { ratesFor } from '../../lib/providers/registry.mjs';
 
 export const LOOP_VERSION = 1;
 
@@ -43,9 +44,17 @@ export function repoContextBlock({ cwd, addDirs = [] } = {}) {
   return lines.join('\n');
 }
 
-export function buildSystem({ systemExtra = '' } = {}) {
-  return systemExtra ? `${PREAMBLE}\n\n${systemExtra}` : PREAMBLE;
+export function buildSystem({ systemExtra = '', preamble = PREAMBLE } = {}) {
+  return systemExtra ? `${preamble}\n\n${systemExtra}` : preamble;
 }
+
+/** Appended to the system prompt for the single tool-less call that `finalizeOnStop` makes. */
+export const FINALIZE_PROMPT = 'The tool budget is used up. No tools are available now. Write your findings now, from what you have already seen, and do not call any tool.';
+
+/** Share of the token, dollar and wall-clock budgets the loop leaves for the `finalizeOnStop` call. */
+export const FINALIZE_RESERVE = 0.1;
+
+const FINALIZABLE = new Set(['max_turns', 'token_budget', 'wall_clock', 'usd_budget', 'usd_unknown']);
 
 const AUTH_CODES = new Set(['auth', 'no-key']);
 
@@ -86,13 +95,26 @@ export async function loadAdapter(provider) {
  * @param {object} [o.config]
  * @param {string|Function} [o.sandbox]  mode label, or a function returning it (read at the end)
  * @param {string} [o.cwd]
+ * @param {string} [o.preamble]      replaces PREAMBLE (default PREAMBLE)
+ * @param {string} [o.job]           usage-row job and model resolution (default 'agent')
+ * @param {boolean} [o.recordUsage]  let the adapter write usage rows (default false); then plannedUsd is 0, so spend is not counted twice
+ * @param {string} [o.candidateId]   passed to the adapter for the usage rows; omitted from the options when not set
+ * @param {number} [o.maxUsd]        per-run dollar cap (also read from budgets.maxUsd); stop reason `usd_budget`.
+ *                                   A turn with no cost is estimated from ratesFor; with no rates the loop stops after it: `usd_unknown`.
+ * @param {boolean|string} [o.finalizeOnStop]  after a budget stop (max_turns, token_budget, wall_clock, usd_budget, usd_unknown) make
+ *                                   exactly one more call with the SAME tools (providers reject tool history with no tools) and a "write your findings now" system instruction (a string replaces it).
+ *                                   Tool calls in that reply are never run; only its text is used (`ms_agent.finalizeIgnoredToolCalls`).
+ *                                   No tool-choice hint is sent: no adapter reads one from its call options.
+ *                                   Reserves 10% of the token, dollar and wall budgets for that call.
  * @returns the final `result` event (also emitted)
  */
-export async function runLoop({ task, systemExtra = '', tools = [], provider, model, effort, budgets = {}, emit = () => {}, turnFn, appendFn, toolExec, config = {}, sandbox = 'basic', cwd = null, signal } = {}) {
+export async function runLoop({ task, systemExtra = '', tools = [], provider, model, effort, budgets = {}, emit = () => {}, turnFn, appendFn, toolExec, config = {}, sandbox = 'basic', cwd = null, signal, preamble = PREAMBLE, job = 'agent', recordUsage = false, candidateId, maxUsd, finalizeOnStop = false } = {}) {
   const b = { ...DEFAULT_BUDGETS, ...budgets };
+  const usdCap = [maxUsd, budgets?.maxUsd].find((v) => typeof v === 'number' && Number.isFinite(v) && v > 0) ?? null;
+  const slice = finalizeOnStop ? 1 - FINALIZE_RESERVE : 1;
   const startedAt = Date.now();
   const sessionId = `ms-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const system = buildSystem({ systemExtra });
+  const system = buildSystem({ systemExtra, preamble });
 
   let adapter = null;
   // An injected turnFn means a scripted model: no adapter is loaded, and history grows neutrally unless appendFn says otherwise.
@@ -103,6 +125,9 @@ export async function runLoop({ task, systemExtra = '', tools = [], provider, mo
   const totals = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
   let spend = 0;
   let costUnknown = false;
+  let usdUnknown = false; // maxUsd is set and a turn had no cost and no rates: stop after it
+  let finalized = false;
+  let ignoredToolCalls = 0;
   let turns = 0;
   let lastText = '';
   let stopReason = null;
@@ -114,25 +139,39 @@ export async function runLoop({ task, systemExtra = '', tools = [], provider, mo
 
   let history = [{ role: 'user', content: task }];
 
+  /** Estimated cost of a turn the adapter did not price, from per-1M rates; null when there are no rates. */
+  const estimateUsd = (t, u) => {
+    let r = null;
+    try { r = ratesFor(provider, t.model ?? model, config); } catch { r = null; }
+    if (!r) return null;
+    return ((u.input ?? 0) * (r.input ?? 0) + ((u.output ?? 0) + (u.reasoning ?? 0)) * (r.output ?? 0)
+      + (u.cacheRead ?? 0) * (r.cacheRead ?? r.input ?? 0) + (u.cacheWrite ?? 0) * (r.cacheWrite ?? r.input ?? 0)) / 1e6;
+  };
+
   const account = (t) => {
     const u = t.usage ?? {};
     totals.input += u.input ?? 0;
     totals.output += (u.output ?? 0) + (u.reasoning ?? 0);
     totals.cacheRead += u.cacheRead ?? 0;
     totals.cacheCreation += u.cacheWrite ?? 0;
-    if (typeof t.costUsd === 'number' && Number.isFinite(t.costUsd)) spend += t.costUsd; else costUnknown = true;
+    if (typeof t.costUsd === 'number' && Number.isFinite(t.costUsd)) spend += t.costUsd;
+    else {
+      const est = usdCap === null ? null : estimateUsd(t, u);
+      if (est !== null) spend += est;
+      else { costUnknown = true; if (usdCap !== null) usdUnknown = true; }
+    }
     if (t.model) resolvedModel = t.model;
   };
 
   /** One model call under the wall-clock budget. Throws on failure. */
-  async function modelCall(maxTokens) {
+  async function modelCall(maxTokens, { system: callSystem = system } = {}) {
     const remaining = b.maxWallMs - (Date.now() - startedAt);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), Math.max(remaining, 1));
     const onAbort = () => ac.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const call = callTurn({ system, history, tools, maxTokens }, { config, job: 'agent', model, effort, recordUsage: false, signal: ac.signal, plannedUsd: spend });
+      const call = callTurn({ system: callSystem, history, tools, maxTokens }, { config, job, model, effort, recordUsage, ...(candidateId ? { candidateId } : {}), signal: ac.signal, plannedUsd: recordUsage ? 0 : spend });
       const aborted = new Promise((_, rej) => ac.signal.addEventListener('abort', () => rej(Object.assign(new Error('wall-clock budget reached'), { code: 'wall-clock' })), { once: true }));
       Promise.resolve(call).catch(() => {}); // a call that loses the race must not become an unhandled rejection
       aborted.catch(() => {});
@@ -146,9 +185,11 @@ export async function runLoop({ task, systemExtra = '', tools = [], provider, mo
   while (stopReason === null) {
     // Budgets, checked before every model call.
     if (turns >= b.maxTurns) { stopReason = 'max_turns'; break; }
-    if (tokensUsed() >= b.maxTokens) { stopReason = 'token_budget'; break; }
-    if (Date.now() - startedAt >= b.maxWallMs) { stopReason = 'wall_clock'; break; }
-    try { assertWithinBudget(config, { plannedUsd: spend }); } catch (e) {
+    if (usdUnknown) { stopReason = 'usd_unknown'; break; }
+    if (tokensUsed() >= b.maxTokens * slice) { stopReason = 'token_budget'; break; }
+    if (Date.now() - startedAt >= b.maxWallMs * slice) { stopReason = 'wall_clock'; break; }
+    if (usdCap !== null && spend >= usdCap * slice) { stopReason = 'usd_budget'; break; }
+    try { assertWithinBudget(config, { plannedUsd: recordUsage ? 0 : spend }); } catch (e) {
       if (e instanceof BudgetExceededError || e?.name === 'BudgetExceededError') { stopReason = 'spend_cap'; errorText = e.message; break; }
       throw e;
     }
@@ -204,6 +245,22 @@ export async function runLoop({ task, systemExtra = '', tools = [], provider, mo
     history = append(history, t, results);
   }
 
+  // One tool-less call after a budget stop, so the run still yields findings. Never retried; its failure keeps the original stop.
+  if (finalizeOnStop && FINALIZABLE.has(stopReason) && b.maxWallMs - (Date.now() - startedAt) > 0) {
+    finalized = true;
+    try {
+      const t = await modelCall(b.maxOutputTokens, { system: `${system}\n\n${typeof finalizeOnStop === 'string' ? finalizeOnStop : FINALIZE_PROMPT}` });
+      account(t);
+      turns++;
+      if (t.text) lastText = t.text;
+      ignoredToolCalls = Array.isArray(t.toolCalls) ? t.toolCalls.length : 0; // never executed: only the text is used
+      emit({
+        type: 'assistant', session_id: sessionId,
+        message: { id: `msg_${turns}`, role: 'assistant', model: t.model ?? model ?? null, content: t.text ? [{ type: 'text', text: t.text }] : [], usage: { input_tokens: t.usage?.input ?? 0, output_tokens: (t.usage?.output ?? 0) + (t.usage?.reasoning ?? 0) } },
+      });
+    } catch { /* keep the stop reason and whatever text there already is */ }
+  }
+
   const isError = stopReason !== 'end';
   const result = {
     type: 'result',
@@ -216,7 +273,7 @@ export async function runLoop({ task, systemExtra = '', tools = [], provider, mo
     total_cost_usd: costUnknown ? null : spend,
     usage: { input_tokens: totals.input, output_tokens: totals.output, cache_read_input_tokens: totals.cacheRead, cache_creation_input_tokens: totals.cacheCreation },
     modelUsage: { [resolvedModel ?? 'unknown']: { costUSD: costUnknown ? null : spend } },
-    ms_agent: { loopVersion: LOOP_VERSION, provider: provider ?? null, model: resolvedModel, stopReason, sandbox: typeof sandbox === 'function' ? sandbox() : sandbox },
+    ms_agent: { loopVersion: LOOP_VERSION, provider: provider ?? null, model: resolvedModel, stopReason, sandbox: typeof sandbox === 'function' ? sandbox() : sandbox, ...(finalizeOnStop ? { finalized, finalizeIgnoredToolCalls: ignoredToolCalls } : {}) },
   };
   emit(result);
   return result;

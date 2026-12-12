@@ -280,3 +280,135 @@ test('run.mjs refuses bad usage with exit 2', () => {
   const r = spawnSync(process.execPath, [RUN_MJS, '--provider', 'anthropic'], { input: 'x', encoding: 'utf8', env: { PATH: process.env.PATH } });
   assert.equal(r.status, 2);
 });
+
+// ---- U1 loop options (agentic skill drafting): preamble, job, recordUsage, candidateId, maxUsd, usd_unknown, finalizeOnStop ----
+const toolTurn = (id = 'a', o = {}) => T({ stop: 'tool_use', toolCalls: [call(id, 'Bash', { command: 'ls' })], ...o });
+
+test('Tier-3 defaults: the request and options passed to turnFn are unchanged (snapshot)', async () => {
+  const { turnFn } = await go([toolTurn('a'), T({ text: 'fin' })], { systemExtra: 'EXTRA', tools: [{ name: 'Bash', description: 'd', inputSchema: { type: 'object' } }] });
+  const strip = ({ signal, ...rest }) => { assert.ok(signal); return rest; };
+  const [r0, r1] = turnFn.requests;
+  assert.equal(JSON.stringify(r0.req), JSON.stringify({
+    system: `${PREAMBLE}\n\nEXTRA`, history: [{ role: 'user', content: 'do it' }],
+    tools: [{ name: 'Bash', description: 'd', inputSchema: { type: 'object' } }], maxTokens: 32000,
+  }));
+  assert.equal(JSON.stringify(strip(r0.opts)), JSON.stringify({ config: {}, job: 'agent', model: 'm1', recordUsage: false, plannedUsd: 0 }));
+  assert.equal(strip(r1.opts).plannedUsd, 0.01, 'plannedUsd is the spend so far when usage is not recorded');
+  assert.equal('candidateId' in r0.opts, false);
+  assert.equal(r1.req.history.length, 3);
+});
+
+test('preamble replaces the default preamble; the default is unchanged', async () => {
+  const { turnFn } = await go([T()], { preamble: 'EXPLORER PREAMBLE', systemExtra: 'ctx' });
+  assert.equal(turnFn.requests[0].req.system, 'EXPLORER PREAMBLE\n\nctx');
+  assert.equal(buildSystem({ preamble: 'P' }), 'P');
+  assert.equal(buildSystem({}), PREAMBLE);
+});
+
+test('job is passed through to turnFn', async () => {
+  const { turnFn } = await go([T()], { job: 'author' });
+  assert.equal(turnFn.requests[0].opts.job, 'author');
+});
+
+test('recordUsage and candidateId are passed through, and plannedUsd is 0 so spend is not counted twice', async () => {
+  const { turnFn } = await go([toolTurn('a'), T({ text: 'fin' })], { recordUsage: true, candidateId: 'cand-1' });
+  for (const { opts } of turnFn.requests) {
+    assert.equal(opts.recordUsage, true);
+    assert.equal(opts.candidateId, 'cand-1');
+    assert.equal(opts.plannedUsd, 0);
+  }
+});
+
+test('maxUsd stops the loop with usd_budget before the next call', async () => {
+  const { result, turnFn } = await go([toolTurn('a', { costUsd: 0.6 })], { maxUsd: 1 });
+  assert.equal(result.ms_agent.stopReason, 'usd_budget');
+  assert.equal(result.subtype, 'error_usd_budget');
+  assert.equal(result.is_error, true);
+  assert.equal(turnFn.requests.length, 2, 'two turns at $0.60 reach $1.20, then stop');
+  assert.equal(result.total_cost_usd, 1.2);
+});
+
+test('maxUsd is also read from budgets.maxUsd', async () => {
+  const { result } = await go([toolTurn('a', { costUsd: 2 })], { budgets: { maxUsd: 1 } });
+  assert.equal(result.ms_agent.stopReason, 'usd_budget');
+  assert.equal(result.num_turns, 1);
+});
+
+test('without maxUsd nothing changes: a costly run is not stopped', async () => {
+  const { result } = await go([toolTurn('a', { costUsd: 50 }), T({ text: 'fin', costUsd: 50 })]);
+  assert.equal(result.ms_agent.stopReason, 'end');
+});
+
+test('usd_unknown: maxUsd set, a turn with no cost and no rates stops the loop after that turn', async () => {
+  const { result, turnFn } = await go([toolTurn('a', { costUsd: null }), T({ text: 'never' })], { maxUsd: 1, provider: 'anthropic', model: 'no-such-model-xyz' });
+  assert.equal(result.ms_agent.stopReason, 'usd_unknown');
+  assert.equal(result.subtype, 'error_usd_unknown');
+  assert.equal(result.num_turns, 1);
+  assert.equal(turnFn.requests.length, 1);
+  assert.equal(result.total_cost_usd, null);
+});
+
+test('a turn with no cost is estimated from rates when they exist, and maxUsd still applies', async () => {
+  const config = { providers: { anthropic: { rates: { 'm-rated': { input: 1_000_000, output: 0 } } } } };
+  const { result } = await go([toolTurn('a', { costUsd: null, usage: usage(1, 0) }), T({ text: 'never' })], { maxUsd: 1, config, model: 'm-rated' });
+  assert.equal(result.ms_agent.stopReason, 'usd_budget', 'estimated $1.00 reaches the cap; it is not usd_unknown');
+});
+
+test('without maxUsd an unknown cost is not a stop (Tier-3 behaviour)', async () => {
+  const { result } = await go([toolTurn('a', { costUsd: null }), T({ text: 'fin', costUsd: null })]);
+  assert.equal(result.ms_agent.stopReason, 'end');
+  assert.equal(result.total_cost_usd, null);
+});
+
+test('finalizeOnStop makes exactly one call (same tools, no tool run) after a budget stop and uses its text', async () => {
+  const { result, turnFn, events } = await go([toolTurn('a'), toolTurn('b'), T({ text: 'FINDINGS' })], { budgets: { maxTurns: 2 }, finalizeOnStop: true });
+  assert.equal(turnFn.requests.length, 3);
+  const last = turnFn.requests[2].req;
+  assert.deepEqual(last.tools, turnFn.requests[0].req.tools, 'the finalize call sends the same tools as the normal turns');
+  assert.match(last.system, /Write your findings now/);
+  assert.ok(turnFn.requests.every((r) => r.req.tools.length === 1));
+  assert.equal(result.ms_agent.stopReason, 'max_turns', 'the original stop reason is kept');
+  assert.equal(result.ms_agent.finalized, true);
+  assert.equal(result.result, 'FINDINGS');
+  assert.equal(result.is_error, true);
+  assert.equal(events.filter((e) => e.type === 'assistant').length, 3);
+});
+
+test('finalizeOnStop: a tool call in the final reply is not run and no second call is made', async () => {
+  const ran = [];
+  const { turnFn, result } = await go([toolTurn('a'), toolTurn('b'), toolTurn('c')], { budgets: { maxTurns: 1 }, finalizeOnStop: true, toolExec: async (c) => { ran.push(c.id); return { content: 'ok' }; } });
+  assert.equal(turnFn.requests.length, 2);
+  assert.deepEqual(ran, ['a']);
+  assert.equal(result.ms_agent.finalizeIgnoredToolCalls, 1, 'the tool call in the finalize reply is counted, not run');
+  assert.equal(result.ms_agent.stopReason, 'max_turns');
+});
+
+test('finalizeOnStop reserves 10% of the dollar budget and also fires on usd_budget', async () => {
+  const { result, turnFn } = await go([toolTurn('a', { costUsd: 0.95 }), T({ text: 'SUM', costUsd: 0.04 })], { maxUsd: 1, finalizeOnStop: true });
+  assert.equal(result.ms_agent.stopReason, 'usd_budget', '$0.95 is over the 90% slice of $1');
+  assert.equal(turnFn.requests.length, 2);
+  assert.deepEqual(turnFn.requests[1].req.tools, turnFn.requests[0].req.tools);
+  assert.equal(result.result, 'SUM');
+});
+
+test('finalizeOnStop does not run after a normal end or an error', async () => {
+  const a = await go([T({ text: 'done' })], { finalizeOnStop: true });
+  assert.equal(a.turnFn.requests.length, 1);
+  assert.equal(a.result.ms_agent.stopReason, 'end');
+  const b = await go([() => { throw new Error('boom'); }], { finalizeOnStop: true });
+  assert.equal(b.result.ms_agent.stopReason, 'error');
+  assert.equal(b.turnFn.requests.length, 1);
+});
+
+test('finalizeOnStop: a failing final call keeps the original stop reason and does not throw', async () => {
+  const { result, turnFn } = await go([toolTurn('a'), () => { throw new Error('nope'); }], { budgets: { maxTurns: 1 }, finalizeOnStop: true });
+  assert.equal(turnFn.requests.length, 2);
+  assert.equal(result.ms_agent.stopReason, 'max_turns');
+  assert.equal(result.ms_agent.finalized, true);
+});
+
+test('finalizeOnStop off: no extra call and no finalized key in ms_agent', async () => {
+  const { result, turnFn } = await go([toolTurn('a'), toolTurn('b')], { budgets: { maxTurns: 1 } });
+  assert.equal(turnFn.requests.length, 1);
+  assert.equal('finalized' in result.ms_agent, false);
+});

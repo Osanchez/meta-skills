@@ -98,11 +98,11 @@ test('authorCandidate sends one json_schema request whatever authoring.provider 
   assert.ok(seen.schema);
 });
 
-test('repo access is unsupported under every provider, with a reason', () => {
-  const a = authoringRepoAccess({ authoring: {} }, 'api');
+test('repo access is unsupported while exploration is not enabled, with a reason', () => {
+  const a = authoringRepoAccess({ authoring: {} });
   assert.equal(a.supported, false);
   assert.match(a.reason, /session transcript only/);
-  assert.equal(authoringRepoAccess({ authoring: {} }, 'claude-code').supported, false);
+  assert.equal(authoringRepoAccess({ authoring: { provider: 'claude-code' } }).supported, false);
 });
 
 test('retired authoring.provider values (claude-code, kiro-cli) are ignored, not executed', async () => {

@@ -20,6 +20,7 @@ import { skillRecord, skillSchema, useSkillCatalog } from '../skillSearch.js';
 import { formatTimestamp } from '../time.js';
 import { CandidateChips, CanaryNote, candidateMode } from '../components/LibraryLifecycle.jsx';
 import { LibraryProposals } from '../components/LibraryProposals.jsx';
+import { ExploredRepos } from '../components/ExploredRepos.jsx';
 
 const TONE = { awaiting_review: 'accent', approved: 'ok', rejected: 'bad', failed: 'bad', gated: 'warn', superseded: 'muted' };
 
@@ -842,6 +843,8 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
           ) : null}
         </Card>
       ) : null}
+
+      <ExploredRepos candidate={c} />
 
       {c.brief ? (
         <Card>

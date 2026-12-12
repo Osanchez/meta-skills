@@ -194,3 +194,123 @@ test('Skill returns SKILL.md and its files; unknown or none installed is an erro
   assert.equal(n.isError, true);
   assert.match(n.content, /No skills are installed/);
 });
+
+// ---- read-only mode (spec U2) ----
+
+const FAKE_KEY = `sk-ant-${'a1B2c3D4'.repeat(4)}`;
+
+test('read-only mode exposes exactly Read, Glob and Grep and refuses Write, Edit, Bash and Skill', async () => {
+  const ro = createTools({ worktree: wt, readOnly: true, roRoots: [wt] });
+  assert.deepEqual(ro.definitions.map((d) => d.name), ['Read', 'Glob', 'Grep']);
+  assert.equal(ro.sandbox, null);
+  for (const [name, input] of [['Write', { file_path: join(wt, 'n.txt'), content: 'x' }], ['Edit', { file_path: join(wt, 'a.txt'), old_string: 'one', new_string: 'two' }], ['Bash', { command: 'true' }], ['Skill', { skill: 'demo-skill' }]]) {
+    const r = await ro.execute({ id: 't', name, input });
+    assert.equal(r.isError, true, name);
+    assert.match(r.content, /not available in read-only mode/);
+  }
+  assert.equal(existsSync(join(wt, 'n.txt')), false);
+  assert.equal((await ro.execute({ id: 't', name: 'Read', input: { file_path: join(wt, 'a.txt') } })).isError, false);
+});
+
+test('read-only mode with several roots reads from each and refuses paths outside them', async () => {
+  const ro = createTools({ worktree: wt, readOnly: true, roRoots: [wt, extra] });
+  assert.match((await ro.execute({ id: 't', name: 'Read', input: { file_path: join(extra, 'e.txt') } })).content, /extra repo file/);
+  assert.match((await ro.execute({ id: 't', name: 'Grep', input: { pattern: 'extra repo', path: extra } })).content, /e\.txt:1:/);
+  const bad = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(outside, 'secret.txt') } });
+  assert.equal(bad.isError, true);
+  assert.match(bad.content, /outside the allowed roots/);
+  // skillsDir is not a read root in read-only mode
+  const sk = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(skills, 'demo-skill', 'SKILL.md') } });
+  assert.equal(sk.isError, true);
+});
+
+test('deny globs hide files from Glob and Grep and refuse Read', async () => {
+  const repo = join(root, 'denyrepo');
+  mkdirSync(join(repo, 'sub'), { recursive: true });
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  writeFileSync(join(repo, '.env'), 'API_TOKEN=hunter2needle\n');
+  writeFileSync(join(repo, 'sub', 'server.pem'), 'needle pem\n');
+  writeFileSync(join(repo, '.git', 'config'), 'needle gitconfig\n');
+  writeFileSync(join(repo, 'sub', 'custom.dat'), 'needle custom\n');
+  writeFileSync(join(repo, 'ok.txt'), 'needle visible\n');
+  const ro = createTools({ worktree: repo, readOnly: true, roRoots: [repo], deny: ['**/*.dat'] });
+  const glob = await ro.execute({ id: 't', name: 'Glob', input: { pattern: '**/*' } });
+  assert.equal(glob.isError, false);
+  assert.match(glob.content, /ok\.txt/);
+  assert.doesNotMatch(glob.content, /\.env|server\.pem|custom\.dat|\.git/);
+  const grep = await ro.execute({ id: 't', name: 'Grep', input: { pattern: 'needle' } });
+  assert.match(grep.content, /ok\.txt/);
+  assert.doesNotMatch(grep.content, /\.env|server\.pem|custom\.dat|gitconfig/);
+  for (const f of ['.env', join('sub', 'server.pem'), join('sub', 'custom.dat'), join('.git', 'config')]) {
+    const r = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(repo, f) } });
+    assert.equal(r.isError, true, f);
+    assert.match(r.content, /not readable/);
+  }
+  const direct = await ro.execute({ id: 't', name: 'Grep', input: { pattern: 'needle', path: join(repo, '.env') } });
+  assert.equal(direct.isError, true);
+});
+
+test('a symlink to an outside .env is refused, and an in-root symlink to a denied file is refused', async () => {
+  const repo = join(root, 'linkrepo');
+  const out = join(root, 'linkout');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, '.env'), 'OUTSIDE_SECRET=1\n');
+  writeFileSync(join(repo, '.env'), 'INSIDE_SECRET=1\n');
+  symlinkSync(join(out, '.env'), join(repo, 'cfg-out'));
+  symlinkSync(join(repo, '.env'), join(repo, 'cfg-in'));
+  const ro = createTools({ worktree: repo, readOnly: true, roRoots: [repo] });
+  for (const n of ['cfg-out', 'cfg-in']) {
+    const r = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(repo, n) } });
+    assert.equal(r.isError, true, n);
+    assert.doesNotMatch(r.content, /SECRET=1/);
+  }
+});
+
+test('app-dir carve-out hides the app subtree when it sits inside a root', async () => {
+  const big = join(root, 'big');
+  mkdirSync(join(big, 'app', 'state'), { recursive: true });
+  mkdirSync(join(big, 'other'), { recursive: true });
+  writeFileSync(join(big, 'app', 'code.js'), 'needle app\n');
+  writeFileSync(join(big, 'app', 'state', 'data.json'), 'needle state\n');
+  writeFileSync(join(big, 'other', 'o.js'), 'needle other\n');
+  const ro = createTools({ worktree: big, readOnly: true, roRoots: [big], appDirs: [join(big, 'app')] });
+  const grep = await ro.execute({ id: 't', name: 'Grep', input: { pattern: 'needle' } });
+  assert.match(grep.content, /o\.js/);
+  assert.doesNotMatch(grep.content, /code\.js|data\.json/);
+  const glob = await ro.execute({ id: 't', name: 'Glob', input: { pattern: '**/*.js' } });
+  assert.doesNotMatch(glob.content, /code\.js/);
+  const r = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(big, 'app', 'code.js') } });
+  assert.equal(r.isError, true);
+  assert.match(r.content, /application directory/);
+});
+
+test('by default the real app root and state dir are carved out of a root that contains them', async () => {
+  const { APP_ROOT } = await import('../lib/paths.mjs');
+  const ro = createTools({ worktree: APP_ROOT, readOnly: true, roRoots: [APP_ROOT] });
+  const r = await ro.execute({ id: 't', name: 'Read', input: { file_path: join(APP_ROOT, 'package.json') } });
+  assert.equal(r.isError, true);
+  assert.match(r.content, /application directory/);
+});
+
+test('transformResult redacts a planted fake key (default in read-only mode, and when supplied)', async () => {
+  const repo = join(root, 'keyrepo');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'conf.txt'), `token = ${FAKE_KEY}\nplain line\n`);
+  const ro = createTools({ worktree: repo, readOnly: true, roRoots: [repo] });
+  for (const [name, input] of [['Read', { file_path: join(repo, 'conf.txt') }], ['Grep', { pattern: 'token' }]]) {
+    const r = await ro.execute({ id: 't', name, input });
+    assert.doesNotMatch(r.content, new RegExp(FAKE_KEY), name);
+    assert.match(r.content, /REDACTED/);
+  }
+  const custom = createTools({ worktree: repo, readOnly: true, roRoots: [repo], transformResult: (t) => t.replaceAll('plain', 'PLAIN') });
+  assert.match((await custom.execute({ id: 't', name: 'Read', input: { file_path: join(repo, 'conf.txt') } })).content, /PLAIN line/);
+});
+
+test('extraTools hook adds a tool in read-only mode only (U6 GitLog)', async () => {
+  const extraTool = { definition: { name: 'GitLog', description: 'x', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }, handler: async () => ({ content: 'log', isError: false }) };
+  const ro = createTools({ worktree: wt, readOnly: true, roRoots: [wt], extraTools: [extraTool] });
+  assert.deepEqual(ro.definitions.map((d) => d.name), ['Read', 'Glob', 'Grep', 'GitLog']);
+  assert.equal((await ro.execute({ id: 't', name: 'GitLog', input: {} })).content, 'log');
+  assert.deepEqual(tools.definitions, TOOL_DEFINITIONS);
+});

@@ -13,6 +13,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { resolveWithin } from '../../lib/safe-path.mjs';
+import { APP_ROOT, STATE_DIR } from '../../lib/paths.mjs';
+import { isDeniedPath, redactText } from '../../lib/redact.mjs';
 import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, createSandbox } from './sandbox.mjs';
 
 export const CAPS = { readLines: 2000, glob: 500, grep: 200, bashBytes: 30 * 1024, lineChars: 2000, grepFileBytes: 1024 * 1024, walkFiles: 50_000 };
@@ -140,7 +142,7 @@ export function globToRegExp(glob) {
   return new RegExp(`^${re}$`);
 }
 
-function* walk(dir, base = dir, budget = { n: CAPS.walkFiles }) {
+function* walk(dir, base = dir, budget = { n: CAPS.walkFiles }, hidden = null) {
   let entries;
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
   entries.sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -149,13 +151,27 @@ function* walk(dir, base = dir, budget = { n: CAPS.walkFiles }) {
     const full = join(dir, e.name);
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name)) continue;
-      yield* walk(full, base, budget);
+      if (hidden && hidden(full)) continue;
+      yield* walk(full, base, budget, hidden);
     } else if (e.isFile()) {
+      if (hidden && hidden(full)) continue;
       budget.n--;
       yield { full, rel: relative(base, full).split(sep).join('/') };
     }
   }
 }
+
+/** Tools exposed in read-only mode (spec U2). GitLog is added by U6 through `extraTools`. */
+export const READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'];
+
+/** Built-in deny globs for read-only mode. A glob without '/' matches any path segment. */
+export const READ_ONLY_DENY_GLOBS = [
+  '.env', '.env.*', '*.pem', '*.key', 'id_rsa*', 'id_ed25519*', '.npmrc', '.netrc', '.pypirc',
+  '*.p12', '*.pfx', 'credentials*', 'secrets.*', '.git/**', '**/.git/**',
+];
+
+/** Default readOnly result transform: redact secret-looking strings with the lib/redact.mjs rules. */
+export const redactToolResult = (text) => redactText(text).text;
 
 const ok = (content) => ({ content, isError: false });
 const fail = (content) => ({ content, isError: true });
@@ -175,23 +191,73 @@ function realInside(root, p) {
   return real === rootReal || real.startsWith(rootReal + sep);
 }
 
+function safeReal(p) {
+  try { return realpathSync(p); } catch { return null; }
+}
+const under = (base, p) => p === base || p.startsWith(base + sep);
+
 /**
  * @param {object} o
- * @param {string} o.worktree        cwd and primary rw root
+ * @param {string} o.worktree        cwd and primary rw root (read-only mode: default search base; optional, defaults to roRoots[0])
+ * @param {boolean} [o.readOnly]     expose only Read/Glob/Grep (+ extraTools); no rw roots; Write/Edit/Bash/Skill refused
+ * @param {string[]} [o.roRoots]     read-only mode: the read-only roots (several repos)
+ * @param {string[]} [o.deny]        read-only mode: extra deny globs, on top of READ_ONLY_DENY_GLOBS and sensitive-paths.yaml
+ * @param {string[]} [o.appDirs]     read-only mode: subtrees carved out of the roots (default: app root, state dir, app .env)
+ * @param {(text:string, ctx:{name:string,isError:boolean})=>string} [o.transformResult]
+ *        applied to every result's content before it leaves execute(); read-only default redacts secrets
+ * @param {{definition:object, handler:Function}[]} [o.extraTools] read-only mode hook for U6 (GitLog)
  * @param {string[]} [o.addDirs]     extra repos (rw)
  * @param {string} [o.skillsDir]     skills dir (ro)
  * @param {object} [o.sandbox]       a createSandbox() result (default: one built from o.config / process.env)
  */
-export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox = null, config = {}, parentEnv = process.env, home } = {}) {
+export function createTools({
+  worktree, addDirs = [], skillsDir = null, sandbox = null, config = {}, parentEnv = process.env, home,
+  readOnly = false, roRoots = [], deny = [], appDirs, transformResult, extraTools = [],
+} = {}) {
+  if (readOnly) {
+    if (!roRoots.length) throw new Error('Read-only mode needs at least one roRoots entry.');
+    worktree = worktree ?? roRoots[0];
+  }
   if (!worktree) throw new Error('createTools needs a worktree.');
-  const sb = sandbox ?? createSandbox({ config, parentEnv, home, cwd: worktree });
-  const rwRoots = [resolve(worktree), ...addDirs.map((d) => resolve(d))];
-  const roRoots = skillsDir ? [resolve(skillsDir)] : [];
-  const schemas = new Map(TOOL_DEFINITIONS.map((t) => [t.name, t.inputSchema]));
+  const sb = readOnly ? null : (sandbox ?? createSandbox({ config, parentEnv, home, cwd: worktree }));
+  const rwRoots = readOnly ? [] : [resolve(worktree), ...addDirs.map((d) => resolve(d))];
+  const skillRoots = !readOnly && skillsDir ? [resolve(skillsDir)] : [];
+  const readRoots = readOnly ? roRoots.map((d) => resolve(d)) : null;
+  const exposed = readOnly ? [...READ_ONLY_TOOLS, ...extraTools.map((t) => t.definition.name)] : null;
+  const definitions = readOnly
+    ? [...TOOL_DEFINITIONS.filter((t) => READ_ONLY_TOOLS.includes(t.name)), ...extraTools.map((t) => t.definition)]
+    : TOOL_DEFINITIONS;
+  const schemas = new Map(definitions.map((t) => [t.name, t.inputSchema]));
+  const transform = transformResult ?? (readOnly ? redactToolResult : null);
+
+  // Read-only deny and carve-out machinery.
+  const denyRes = readOnly ? [...READ_ONLY_DENY_GLOBS, ...deny].map((g) => ({ g, re: globToRegExp(g), bare: !g.includes('/') })) : [];
+  const carve = readOnly
+    ? (appDirs ?? [APP_ROOT, STATE_DIR, join(APP_ROOT, '.env')]).flatMap((d) => [resolve(d), safeReal(d)]).filter(Boolean)
+    : [];
+  const rootsReal = readOnly ? readRoots.map((r) => safeReal(r)).filter(Boolean) : [];
+  /** Why `p` (absolute) is hidden in read-only mode, or null. Checks the lexical and the real path. */
+  function hiddenReason(p) {
+    if (!readOnly) return null;
+    const real = safeReal(p);
+    for (const cand of real && real !== p ? [p, real] : [p]) {
+      const norm = cand.split(sep).join('/');
+      if (isDeniedPath(norm)) return 'denied by sensitive-paths';
+      for (const root of [...readRoots, ...rootsReal]) {
+        if (!under(root, cand)) continue;
+        const rel = relative(root, cand).split(sep).join('/');
+        for (const { re, bare } of denyRes) {
+          if (bare ? rel.split('/').some((seg) => re.test(seg)) : (re.test(rel) || re.test(`${rel}/`))) return 'denied by deny list';
+        }
+      }
+      if (carve.some((c) => under(c, cand))) return 'inside the application directory';
+    }
+    return null;
+  }
 
   /** Resolve a tool path to an absolute path inside an allowed root, or {error}. */
   function locate(p, { write = false } = {}) {
-    const roots = write ? rwRoots : [...rwRoots, ...roRoots];
+    const roots = readOnly ? readRoots : write ? rwRoots : [...rwRoots, ...skillRoots];
     const candidates = [];
     if (isAbsolute(p)) {
       for (const root of roots) {
@@ -203,20 +269,28 @@ export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox 
         }
       }
     } else {
-      const t = resolveWithin(rwRoots[0], p);
-      if (t) candidates.push([rwRoots[0], t]);
+      const base = readOnly ? (roots.find((r) => under(r, resolve(worktree))) ?? roots[0]) : rwRoots[0];
+      const t = resolveWithin(readOnly ? resolve(worktree) : base, p);
+      if (t) candidates.push([base, t]);
       // A relative path may also name a file in the skills dir through the worktree-relative `skills/` form.
     }
-    for (const [root, t] of candidates) if (realInside(root, t)) return { path: t };
+    for (const [root, t] of candidates) {
+      if (!realInside(root, t)) continue;
+      const why = hiddenReason(t);
+      if (why) return { error: `Path "${p}" is not readable (${why}).` };
+      return { path: t };
+    }
     return { error: `Path "${p}" is outside the allowed roots${write ? ' (writable: worktree and extra repos only)' : ''}.` };
   }
 
-  const defaultRoot = rwRoots[0];
+  const defaultRoot = readOnly ? resolve(worktree) : rwRoots[0];
 
   function searchBase(p) {
     if (p === undefined) return { path: defaultRoot };
     return locate(p);
   }
+
+  const hiddenFn = readOnly ? (p) => hiddenReason(p) !== null : null;
 
   const handlers = {
     async Bash({ command, timeout_ms }) {
@@ -246,7 +320,7 @@ export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox 
       const re = globToRegExp(pattern);
       const out = [];
       let more = false;
-      for (const f of walk(base.path)) {
+      for (const f of walk(base.path, base.path, undefined, hiddenFn)) {
         if (!re.test(f.rel)) continue;
         if (out.length >= CAPS.glob) { more = true; break; }
         out.push(f.full);
@@ -264,7 +338,7 @@ export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox 
       const out = [];
       let more = false;
       let files;
-      try { files = statSync(base.path).isFile() ? [{ full: base.path, rel: base.path.split(sep).pop() }] : walk(base.path); } catch { return fail(`No such path: ${path}`); }
+      try { files = statSync(base.path).isFile() ? [{ full: base.path, rel: base.path.split(sep).pop() }] : walk(base.path, base.path, undefined, hiddenFn); } catch { return fail(`No such path: ${path}`); }
       outer: for (const f of files) {
         if (globRe && !globRe.test(f.rel)) continue;
         let buf;
@@ -317,19 +391,29 @@ export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox 
     },
   };
 
+  async function runOne(call) {
+    const name = call?.name;
+    const extra = readOnly ? extraTools.find((t) => t.definition.name === name) : null;
+    if (readOnly && !exposed.includes(name)) return fail(`Tool "${name}" is not available in read-only mode.`);
+    if (!extra && !Object.hasOwn(handlers, name)) return fail(`Unknown tool "${name}".`);
+    const input = call.input ?? {};
+    const reason = validateInput(input, schemas.get(name));
+    if (reason) return fail(`Invalid input: ${reason}`);
+    const bounded = enforceBounds(name, input);
+    if (bounded.error) return fail(`Invalid input: ${bounded.error}`);
+    try { return await (extra ? extra.handler(bounded.input) : handlers[name](bounded.input)); } catch (e) { return fail(`Tool error: ${e?.message ?? e}`); }
+  }
+
   return {
-    definitions: TOOL_DEFINITIONS,
+    definitions,
     sandbox: sb,
+    readOnly,
     /** Validate then run one call. Never throws. @returns {{content:string, isError:boolean}} */
     async execute(call) {
       const name = call?.name;
-      if (!Object.hasOwn(handlers, name)) return fail(`Unknown tool "${name}".`);
-      const input = call.input ?? {};
-      const reason = validateInput(input, schemas.get(name));
-      if (reason) return fail(`Invalid input: ${reason}`);
-      const bounded = enforceBounds(name, input);
-      if (bounded.error) return fail(`Invalid input: ${bounded.error}`);
-      try { return await handlers[name](bounded.input); } catch (e) { return fail(`Tool error: ${e?.message ?? e}`); }
+      const res = await runOne(call);
+      if (!transform) return res;
+      try { return { ...res, content: transform(res.content, { name, isError: res.isError }) }; } catch { return fail('Tool result withheld: transformResult failed.'); }
     },
   };
 }

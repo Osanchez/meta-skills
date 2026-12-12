@@ -319,6 +319,77 @@ function SecretsCard({ secrets, settings, reload }) {
     </Card>
   );
 }
+/** A number box that saves on the button; the server refuses an out-of-range value and the message shows. */
+function ExploreNumberRow({ k, spec, reload, prefix }) {
+  const [val, setVal] = useState(null);
+  const [st, save] = useSaver(reload);
+  const value = val ?? String(spec.value ?? '');
+  const num = Number(value);
+  const valid = value.trim() !== '' && Number.isFinite(num);
+  return (
+    <div className="border-t border-hair pt-3">
+      <div className="flex items-center gap-2 text-sm text-ink">{spec.label} <Status s={st} /></div>
+      <div className="mt-0.5 text-[11px] text-muted">{spec.help}</div>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="relative block w-40">
+          {prefix ? <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted">{prefix}</span> : null}
+          <input className={`field !py-1.5 ${prefix ? '!pl-7' : ''}`} type="text" inputMode="decimal" aria-label={spec.label}
+            value={value} disabled={spec.envPinned} onChange={(e) => setVal(e.target.value)} />
+        </span>
+        <button className="btn btn-primary !px-3 !py-1.5" disabled={!valid || val === null || num === spec.value}
+          onClick={() => save(async () => { await api.updateSettings({ [k]: num }); setVal(null); })}>Save</button>
+      </div>
+    </div>
+  );
+}
+
+function ExploreToggleRow({ k, spec, reload }) {
+  const [st, save] = useSaver(reload);
+  return (
+    <label className="flex items-start gap-3 border-t border-hair pt-3 first:border-t-0 first:pt-0">
+      <span className="mt-1"><input type="checkbox" checked={spec.value === true} disabled={spec.envPinned}
+        onChange={(e) => save(() => api.updateSettings({ [k]: e.target.checked }))} /></span>
+      <span>
+        <span className="flex items-center gap-2 text-sm text-ink">{spec.label} <Status s={st} /></span>
+        <span className="block text-[11px] text-muted">{spec.help}</span>
+      </span>
+    </label>
+  );
+}
+
+/** One section for authoring.explore: the five switches the server lets the UI write. */
+function ExploreCard({ settings, reload }) {
+  const S = (k) => settings?.[`authoring.explore.${k}`];
+  const [st, save] = useSaver(reload);
+  if (!S('enabled')) return null;
+  const repos = S('repos');
+  const custom = Array.isArray(repos.value);
+  return (
+    <Card>
+      <SectionTitle info="Before a skill is drafted, a read-only agent looks through your registered repos so the draft is checked against real code. Listing a repo in Settings is consent to send excerpts of its code to the configured provider. Each exploration is an extra paid model call, counted against the monthly cap. Review shows what it found on every draft.">
+        Explore repos before drafting
+      </SectionTitle>
+      <div className="mt-3 space-y-3">
+        <ExploreToggleRow k="authoring.explore.enabled" spec={S('enabled')} reload={reload} />
+        <div className="border-t border-hair pt-3">
+          <div className="flex items-center gap-2 text-sm text-ink">{repos.label} <Status s={st} /></div>
+          <div className="mt-0.5 text-[11px] text-muted">{repos.help}</div>
+          <select className="field mt-2 !w-auto" aria-label={repos.label} disabled={repos.envPinned || custom}
+            value={custom ? 'custom' : repos.value}
+            onChange={(e) => save(() => api.updateSettings({ 'authoring.explore.repos': e.target.value }))}>
+            <option value="sessions">Only repos the sessions ran in</option>
+            <option value="all">All registered repos</option>
+            {custom ? <option value="custom">A custom list ({repos.value.join(', ')}), set in the config file</option> : null}
+          </select>
+        </div>
+        <ExploreNumberRow k="authoring.explore.maxUsd" spec={S('maxUsd')} reload={reload} prefix="$" />
+        <ExploreNumberRow k="authoring.explore.maxTurns" spec={S('maxTurns')} reload={reload} />
+        <ExploreToggleRow k="authoring.explore.gitLog" spec={S('gitLog')} reload={reload} />
+      </div>
+    </Card>
+  );
+}
+
 function TicketPrefixRow({ spec, reload }) {
   const [val, setVal] = useState(null);
   const [st, save] = useSaver(reload);
@@ -606,6 +677,7 @@ export default function Settings() {
         <LibraryRootCard />
       </div>
       <VersionsCard />
+      <ExploreCard settings={settings.data?.settings} reload={settings.reload} />
       <TimeZoneCard settings={settings.data?.settings} reload={settings.reload} />
       <RepositoriesCard reloadSettings={settings.reload} />
       <BudgetsCard usage={usage.data} settings={settings.data} reload={reloadAll} />

@@ -151,6 +151,24 @@
     "maxAttempts": 3,
     "maxCallsPerCandidate": 6,
     "monthlyTokenBudget": 0,
+    "explore": {
+      "_note": "Before a skill is drafted, a read-only agent explores your registered repos so the draft is checked against real code. Listing a repo in Settings is consent to send excerpts of its code to the configured provider. repos: \"sessions\" = only the registered repos the cluster's sessions ran in (all registered repos if none match), \"all\" = every registered repo, or a list of repo keys. model null = the agent job's model; effort null = the author job's effort. maxTurns is clamped to 40, maxUsd to (0, budgets.totalMonthlyUsd]. maxTokens is cumulative billed context. draftEstimateUsd is used only by the spend-headroom check. onFailure: \"blind\" drafts without repo context, \"fail\" stops the draft. denyGlobs adds to the built-in deny list. Brief candidates never explore.",
+      "enabled": true,
+      "repos": "sessions",
+      "model": null,
+      "effort": null,
+      "maxTurns": 16,
+      "maxTokens": 350000,
+      "maxOutputTokens": 8000,
+      "maxWallSeconds": 360,
+      "maxUsd": 1.0,
+      "draftEstimateUsd": 0.5,
+      "findingsMaxChars": 12000,
+      "gitLog": true,
+      "onFailure": "blind",
+      "reuseForAutofix": true,
+      "denyGlobs": []
+    },
     "_ratesNote": "USD per 1M tokens. For the Anthropic provider these rows ARE the cost: every call's cost is computed from them (cacheReadPer1M and cacheWritePer1M default to 0.1x and 1.25x the input rate when omitted). Legacy claude-code and kiro-cli rows in the usage log keep their own units (dollars measured, credits) and are never converted. A model with no row reports unknown cost, never 0.",
     "rates": {
       "claude-opus-5-5": {

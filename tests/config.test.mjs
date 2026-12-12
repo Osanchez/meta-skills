@@ -112,8 +112,6 @@ test('patchConfigOverride validates the new keys and writes nothing on a bad pat
 
 test('legacy keys fold into models.<job> at read time; an explicit models.<job> wins', async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
   const { CONFIG_OVERRIDE_PATH } = await import('../lib/paths.mjs');
   const { existsSync, readFileSync } = await import('node:fs');
   const { resetConfigCache } = await import('../lib/config.mjs');
@@ -170,4 +168,52 @@ test('Hermes-feature config keys ship with their defaults (user overrides applie
   assert.equal(c.consolidate.maxGroup, 4);
   assert.equal(c.consolidate.minContainment, 0.8);
   assert.deepEqual(c.scheduler.jobs['library-lifecycle'], { enabled: false, cron: '0 9 * * 1' });
+});
+
+test('authoring.explore ships with the decided defaults', () => {
+  const e = getConfig({ fresh: true }).authoring.explore;
+  assert.equal(e.enabled, true);
+  assert.equal(e.repos, 'sessions');
+  assert.equal(e.gitLog, true);
+  assert.equal(e.maxUsd, 1.0);
+  assert.equal(e.maxTurns, 16);
+  assert.equal(e.onFailure, 'blind');
+  assert.equal(e.model, null);
+  assert.equal(e.effort, null);
+  assert.deepEqual(e.denyGlobs, []);
+  assert.equal(typeof e._note, 'string');
+});
+
+test('authoring.explore validation clamps numbers and rejects bad enums', async () => {
+  const { writeFileSync, rmSync, existsSync, readFileSync } = await import('node:fs');
+  const { CONFIG_OVERRIDE_PATH } = await import('../lib/paths.mjs');
+  const { resetConfigCache } = await import('../lib/config.mjs');
+  const had = existsSync(CONFIG_OVERRIDE_PATH);
+  const prior = had ? readFileSync(CONFIG_OVERRIDE_PATH, 'utf8') : null;
+  const load = (explore, budgets) => {
+    writeFileSync(CONFIG_OVERRIDE_PATH, JSON.stringify({ authoring: { explore }, ...(budgets ? { budgets } : {}) }));
+    resetConfigCache();
+    return getConfig({ fresh: true }).authoring.explore;
+  };
+  try {
+    assert.equal(load({ maxTurns: 500 }).maxTurns, 40);
+    assert.equal(load({ maxTurns: 0 }).maxTurns, 16);
+    assert.equal(load({ maxTurns: 'x' }).maxTurns, 16);
+    assert.equal(load({ maxUsd: 9999 }).maxUsd, 40, 'clamped to budgets.totalMonthlyUsd');
+    assert.equal(load({ maxUsd: 5 }, { totalMonthlyUsd: 3 }).maxUsd, 3);
+    assert.equal(load({ maxUsd: 0 }).maxUsd, 1.0);
+    assert.equal(load({ maxUsd: -2 }).maxUsd, 1.0);
+    assert.equal(load({ repos: 'everything' }).repos, 'sessions');
+    assert.equal(load({ repos: 'all' }).repos, 'all');
+    assert.deepEqual(load({ repos: ['a', 'b'] }).repos, ['a', 'b']);
+    assert.equal(load({ repos: [1] }).repos, 'sessions');
+    assert.equal(load({ onFailure: 'explode' }).onFailure, 'blind');
+    assert.equal(load({ onFailure: 'fail' }).onFailure, 'fail');
+    assert.equal(load({ gitLog: 'yes' }).gitLog, true);
+    assert.equal(load({ enabled: false }).enabled, false);
+  } finally {
+    if (had) writeFileSync(CONFIG_OVERRIDE_PATH, prior); else rmSync(CONFIG_OVERRIDE_PATH, { force: true });
+    resetConfigCache();
+    getConfig({ fresh: true });
+  }
 });

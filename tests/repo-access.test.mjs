@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { resolveConfiguredRepos } from '../tooling/repo-path.mjs';
 import { writeFileSync } from 'node:fs';
-import { authoringRepoAccess, readableRepos } from '../lib/repo-access.mjs';
+import { authoringRepoAccess, readableRepos, selectRepos } from '../lib/repo-access.mjs';
+import { resolveJob } from '../lib/providers/registry.mjs';
 import { addRepo } from '../tooling/repo-settings.mjs';
 
 test('resolveConfiguredRepos: an explicit override to a gone path is "moved", not just absent', () => {
@@ -35,17 +36,50 @@ test('resolveConfiguredRepos: an explicit override to a gone path is "moved", no
   }
 });
 
-test('authoringRepoAccess: a provider that is not a local CLI is unsupported with a stated reason, never a silent empty', () => {
-  const a = authoringRepoAccess({ authoring: { repoAccess: true } }, 'some-remote-api');
-  assert.equal(a.supported, false);
-  assert.match(a.reason, /session transcript only/);
-  assert.deepEqual(a.available, []);
+const READABLE = { available: [
+  { name: 'web-app', path: '/r/web-app', source: 'x' }, { name: 'shared-lib', path: '/r/lib-checkout', source: 'x' }, { name: 'other', path: '/r/other', source: 'x' },
+], missing: [] };
+const cfg = (explore, extra = {}) => ({ authoring: { explore }, ...extra });
+
+test('authoringRepoAccess: disabled exploration is unsupported with a stated reason, never a silent empty', () => {
+  for (const c of [{ authoring: {} }, cfg({ enabled: false }), undefined]) {
+    const a = authoringRepoAccess(c, { readable: READABLE });
+    assert.equal(a.supported, false);
+    assert.equal(a.skipReason, 'disabled');
+    assert.match(a.reason, /session transcript only/);
+    assert.deepEqual(a.available, []);
+  }
 });
 
-test('authoringRepoAccess: there is no on/off setting, a stored authoring.repoAccess=false changes nothing', () => {
-  const a = authoringRepoAccess({ authoring: { repoAccess: false } }, 'claude-code');
-  assert.equal(a.enabled, true);
-  assert.deepEqual(a, authoringRepoAccess({ authoring: {} }, 'claude-code'));
+test('authoringRepoAccess: enabled + a tool-capable explorer model is supported (provider from resolveJob author)', () => {
+  const a = authoringRepoAccess(cfg({ enabled: true, repos: 'all' }), { readable: READABLE });
+  assert.equal(a.supported, true);
+  assert.equal(a.provider, resolveJob('author', cfg({ enabled: true })).provider);
+  assert.equal(a.available.length, 3);
+  // A legacy authoring.provider value is ignored: only the registry job decides.
+  assert.equal(authoringRepoAccess({ authoring: { provider: 'claude-code', explore: { enabled: true } } }, { readable: READABLE }).supported, true);
+});
+
+test('authoringRepoAccess: a model flagged tools:false is skipped as model_no_tools', () => {
+  const c = {
+    models: { author: { provider: 'openrouter', model: 'x/no-tools' } },
+    providers: { openrouter: { models: [{ id: 'x/no-tools', tools: false }] } },
+    authoring: { explore: { enabled: true, model: 'x/no-tools' } },
+  };
+  const a = authoringRepoAccess(c, { readable: READABLE });
+  assert.equal(a.supported, false);
+  assert.equal(a.skipReason, 'model_no_tools');
+});
+
+test('selectRepos: "sessions" keeps repos the sessions ran in (by key or checkout dir name), else all; "all"; a list', () => {
+  const av = READABLE.available;
+  assert.deepEqual(selectRepos(av, [{ repoName: 'web-app' }, { repoName: 'lib-checkout' }], 'sessions').map((r) => r.name), ['web-app', 'shared-lib']);
+  assert.deepEqual(selectRepos(av, [{ repoName: 'unknown-repo' }], 'sessions').map((r) => r.name), ['web-app', 'shared-lib', 'other']);
+  assert.deepEqual(selectRepos(av, [], undefined).length, 3, 'default is sessions, falling back to all');
+  assert.equal(selectRepos(av, [{ repoName: 'other' }], 'all').length, 3);
+  assert.deepEqual(selectRepos(av, [{ repoName: 'other' }], ['Shared-Lib']).map((r) => r.name), ['shared-lib']);
+  const a = authoringRepoAccess(cfg({ enabled: true }), { readable: READABLE, sessions: [{ repoName: 'other' }] });
+  assert.deepEqual(a.available.map((r) => r.name), ['other']);
 });
 
 test('readableRepos: every repo on the Repositories list that is found, added ones included', () => {

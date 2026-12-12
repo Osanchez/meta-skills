@@ -102,10 +102,19 @@ export function isUidSandbox(config) {
  * server. The command is a positional argument of the wrapper, never interpolated into it.
  */
 export function uidCommand(command, { uid = DEFAULT_AGENT_ID, gid } = {}) {
-  return ['setpriv', [
-    `--reuid=${uid}`, `--regid=${gid}`, '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
-    'sh', '-c', 'umask 002; exec bash -c "$1"', 'sh', command,
-  ]];
+  return ['setpriv', [...uidFlags({ uid, gid }), 'sh', '-c', 'umask 002; exec bash -c "$1"', 'sh', command]];
+}
+
+function uidFlags({ uid, gid }) {
+  return [`--reuid=${uid}`, `--regid=${gid}`, '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs'];
+}
+
+/**
+ * The argv of one program in uid mode, with NO shell anywhere: `bin` and every argument stay literal
+ * (same setpriv flags as uidCommand). Used by runArgv and by the read-only tool host.
+ */
+export function uidArgv(bin, args = [], { uid = DEFAULT_AGENT_ID, gid } = {}) {
+  return ['setpriv', [...uidFlags({ uid, gid }), bin, ...args.map(String)]];
 }
 
 /**
@@ -176,6 +185,33 @@ export function createSandbox({ config = {}, parentEnv = process.env, home, cwd,
     return checked;
   }
 
+  const refused = (c, mode) => {
+    const output = `[${c.error}]`;
+    return { output, exitCode: null, timedOut: false, mode, bytes: output.length, sandboxError: c.error };
+  };
+
+  function execute(bin, args, { cwd: runCwd, timeoutMs, outputCap, mode, env: runEnv = env }) {
+    const timeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS);
+    return new Promise((resolveRun) => {
+      const cap = makeCapture(outputCap);
+      let timedOut = false;
+      let settled = false;
+      const child = spawnFn(bin, args, { cwd: runCwd, env: runEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const timer = setTimeout(() => { timedOut = true; killGroup(child.pid); }, timeout);
+      child.stdout.on('data', (chunk) => cap.push(chunk));
+      child.stderr.on('data', (chunk) => cap.push(chunk));
+      const finish = (exitCode, extra = '') => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        killGroup(child.pid); // leftovers of a backgrounded command
+        resolveRun({ output: cap.text() + extra, exitCode, timedOut, mode, bytes: cap.total() });
+      };
+      child.on('error', (e) => finish(null, `\n[could not start command: ${e.message}]`));
+      child.on('close', (code, signal) => finish(code ?? (signal ? 128 : null)));
+    });
+  }
+
   const sandbox = {
     requested,
     warnings,
@@ -187,32 +223,33 @@ export function createSandbox({ config = {}, parentEnv = process.env, home, cwd,
      * @returns {Promise<{output:string, exitCode:number|null, timedOut:boolean, mode:string, bytes:number, sandboxError?:string}>}
      */
     run(command, { cwd: runCwd = cwd, timeoutMs = DEFAULT_TIMEOUT_MS, outputCap = OUTPUT_CAP_BYTES } = {}) {
-      const timeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS);
       const mode = sandbox.mode;
       const c = check();
-      if (!c.ok) {
-        const output = `[${c.error}]`;
-        return Promise.resolve({ output, exitCode: null, timedOut: false, mode, bytes: output.length, sandboxError: c.error });
-      }
+      if (!c.ok) return Promise.resolve(refused(c, mode));
       const [bin, args] = mode === 'uid' ? uidCommand(command, { uid, gid }) : ['bash', ['-c', command]];
-      return new Promise((resolveRun) => {
-        const cap = makeCapture(outputCap);
-        let timedOut = false;
-        let settled = false;
-        const child = spawnFn(bin, args, { cwd: runCwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        const timer = setTimeout(() => { timedOut = true; killGroup(child.pid); }, timeout);
-        child.stdout.on('data', (chunk) => cap.push(chunk));
-        child.stderr.on('data', (chunk) => cap.push(chunk));
-        const finish = (exitCode, extra = '') => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          killGroup(child.pid); // leftovers of a backgrounded command
-          resolveRun({ output: cap.text() + extra, exitCode, timedOut, mode, bytes: cap.total() });
-        };
-        child.on('error', (e) => finish(null, `\n[could not start command: ${e.message}]`));
-        child.on('close', (code, signal) => finish(code ?? (signal ? 128 : null)));
-      });
+      return execute(bin, args, { cwd: runCwd, timeoutMs, outputCap, mode });
+    },
+    /**
+     * Run one program with a literal argv: no shell, so `;`, `$()` and quotes in an argument are plain
+     * text. Same env allowlist, process group, timeout and output cap as run(); uid mode wraps it in
+     * the same setpriv. `env` entries are added on top of the allowlist (the caller's own, safe values).
+     */
+    runArgv(bin, args = [], { cwd: runCwd = cwd, timeoutMs = DEFAULT_TIMEOUT_MS, outputCap = OUTPUT_CAP_BYTES, env: extraEnv = {} } = {}) {
+      const mode = sandbox.mode;
+      const c = check();
+      if (!c.ok) return Promise.resolve(refused(c, mode));
+      const [b, a] = mode === 'uid' ? uidArgv(bin, args, { uid, gid }) : [bin, args.map(String)];
+      return execute(b, a, { cwd: runCwd, timeoutMs, outputCap, mode, env: { ...env, ...extraEnv } });
+    },
+    /**
+     * Start a long-lived program (the tool host) with the same wrapper, env allowlist and no shell.
+     * Throws when uid mode is unavailable. The caller owns the child (own process group, pipes on stdio).
+     */
+    spawnArgv(bin, args = [], { cwd: runCwd = cwd, env: extraEnv = {} } = {}) {
+      const c = check();
+      if (!c.ok) throw new Error(c.error);
+      const [b, a] = sandbox.mode === 'uid' ? uidArgv(bin, args, { uid, gid }) : [bin, args.map(String)];
+      return spawnFn(b, a, { cwd: runCwd, env: { ...env, ...extraEnv }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     },
   };
   return sandbox;

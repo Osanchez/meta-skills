@@ -9,8 +9,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { autofixCandidate, buildAutofixMessages } from '../lib/autofix.mjs';
-import { createCandidate, transition, getCandidate } from '../lib/candidates.mjs';
+import { autofixCandidate, buildAutofixMessages, autofixMessagesFor } from '../lib/autofix.mjs';
+import { createCandidate, transition, getCandidate, updateCandidate } from '../lib/candidates.mjs';
 import { writeStagedSkill } from '../lib/staging.mjs';
 import { candidatePath, stagingSkillDir, SKILLS_DIR } from '../lib/paths.mjs';
 import { randomHex } from './corpus.mjs';
@@ -132,4 +132,37 @@ test('autofixableRows: only failing checks a revision can change — a duplicate
   // Nothing it can act on: the review page hides the section.
   assert.equal(autofixableRows({ rows: [{ id: 'advisory.duplicate', advisory: true, pass: false }] }).length, 0);
   assert.equal(autofixableRows(null).length, 0);
+});
+
+test('saved repo findings are appended to the Auto-fix prompt and no exploration is run', async (t) => {
+  const name = `ms-autofix-${randomHex(4)}`;
+  const c = stagedCandidate(name, FAILING);
+  t.after(() => cleanup(c));
+  updateCandidate(c.id, { repoFindings: { text: '- Uses pnpm. web-app:package.json:5', repos: ['web-app'] } });
+
+  const seen = [];
+  const chatCompletion = async (req) => {
+    seen.push(req.messages);
+    return { choices: [{ message: { content: JSON.stringify({ files: [{ path: 'SKILL.md', content: 'revised body' }] }) } }] };
+  };
+  await autofixCandidate(c.id, {
+    config: { authoring: { explore: { reuseForAutofix: true } } },
+    chatCompletion, runGates: async () => ({ overallPass: true, structureScore: 90, rows: [] }),
+  });
+  assert.equal(seen.length, 1, 'one revision call, and no explorer call (there is no explorer seam in Auto-fix)');
+  const user = seen[0][seen[0].length - 1].content;
+  assert.match(user, /<repo_findings>\n- Uses pnpm\. web-app:package\.json:5\n<\/repo_findings>/);
+  assert.match(user, /cite a path that appears in the findings/);
+});
+
+test('Auto-fix messages are unchanged without saved findings or with reuseForAutofix off', () => {
+  const name = `ms-autofix-${randomHex(4)}`;
+  const c = stagedCandidate(name, FAILING);
+  try {
+    const plain = autofixMessagesFor(getCandidate(c.id), { authoring: { explore: { reuseForAutofix: true } } }).messages;
+    assert.doesNotMatch(plain[1].content, /repo_findings/);
+    const withSaved = { ...getCandidate(c.id), repoFindings: { text: '- x a:b:1' } };
+    assert.equal(autofixMessagesFor(withSaved, { authoring: { explore: { reuseForAutofix: false } } }).messages[1].content, plain[1].content);
+    assert.match(autofixMessagesFor(withSaved, { authoring: { explore: {} } }).messages[1].content, /repo_findings/);
+  } finally { cleanup(c); }
 });

@@ -293,44 +293,107 @@ test('the author prompt carries the machine-read test format, not just an instru
     'no retired format may be taught');
 });
 
-test('authorCandidate records repo access as unsupported even for a retired CLI provider and passes no repos', async (t) => {
-  const skillName = `ms-test-repoaccess-${randomHex(4)}`;
-  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
+const REPO_ACCESS = { available: [{ name: 'web-app', path: '/r/web-app' }], missing: [] };
+const exploreCfg = (explore = {}) => testConfig({ explore: { enabled: true, repos: 'all', onFailure: 'blind', ...explore } });
+const FINDINGS = '- Config lives in src/config.js. web-app:src/config.js:3';
+const okExplore = (calls = []) => async (...args) => {
+  calls.push(args);
+  return { findings: FINDINGS, status: 'ok', reason: null, stats: { stopReason: 'end', turns: 3, tokens: 100, costUsd: 0.1, model: 'm', sandbox: 'in-process', findingsChars: FINDINGS.length, citationsKept: 1, citationsDropped: 0, transcript: '/t', at: 'now', repos: ['web-app'] } };
+};
+const skipExplore = (reason = 'no_repos') => async () => ({ findings: null, status: 'skipped', reason, stats: { repos: [], at: 'now' } });
+// authoringRepoAccess reads the real Settings repo list; the tests inject the explorer, so only 'supported' matters.
+const runAuthor = async (t, { config, exploreRepos, gateFails = 0, candidate: cand = {}, sessions = [] } = {}) => {
+  const skillName = `ms-test-explore-${randomHex(4)}`;
+  const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED, ...cand });
   t.after(() => cleanup(candidate));
+  const seen = [];
+  const chatCompletion = async (req, o) => { seen.push({ messages: req.messages, repoDirs: o.repoDirs }); return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
+  let n = 0;
+  const runGates = async () => (n++ < gateFails
+    ? { overallPass: false, structureScore: 40, passingScore: 85, rows: [{ id: 'structure.x', label: 'x', pass: false }] }
+    : { overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
+  const out = await authorCandidate(candidate.id, { config, chatCompletion, runGates, pushCandidateBranch: noopPush, sessions, exploreRepos });
+  return { out, seen, id: candidate.id };
+};
 
-  let seenRepoDirs = null;
-  const chatCompletion = async (_req, opts) => { seenRepoDirs = opts.repoDirs; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
-  const runGates = async () => ({ overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
-
-  await authorCandidate(candidate.id, {
-    config: testConfig({ provider: 'claude-code' }), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [],
-  });
-
-  const rec = getCandidate(candidate.id).repoAccess;
-  assert.ok(rec, 'repo access is recorded on the candidate before the call');
-  assert.equal(rec.enabled, true);
-  assert.equal(rec.supported, false, 'repo-read authoring is dropped for every provider');
-  // The record cannot claim access the model did not get.
-  assert.deepEqual(seenRepoDirs, []);
+test('authorCandidate: exploration disabled records a skip, calls no explorer, and passes repoDirs []', async (t) => {
+  let called = 0;
+  const { seen, id } = await runAuthor(t, { config: testConfig(), exploreRepos: async () => { called++; } });
+  assert.equal(called, 0);
+  assert.deepEqual(seen[0].repoDirs, []);
+  const rec = getCandidate(id).repoAccess;
+  assert.equal(rec.supported, false);
+  assert.equal(rec.exploration.status, 'skipped');
+  assert.equal(rec.exploration.reason, 'disabled');
+  assert.equal(rec.exploration.repoContext, false);
 });
 
-test('authorCandidate on a provider that is not a local CLI records unsupported and passes NO repos', async (t) => {
-  const skillName = `ms-test-remote-${randomHex(4)}`;
+test('authorCandidate: verified findings reach the first message and every retry; the record and candidate keep them', async (t) => {
+  // authoringRepoAccess lists the machine's repos; the injected explorer decides what happens next.
+  const calls = [];
+  const { seen, id } = await runAuthor(t, { config: exploreCfg(), exploreRepos: okExplore(calls), gateFails: 1 });
+  assert.equal(calls.length, 1, 'explored once, not per attempt');
+  assert.equal(seen.length, 2, 'one retry');
+  for (const s of seen) {
+    const all = s.messages.map((m) => m.content).join('\n');
+    assert.match(all, /<repo_findings>\n- Config lives in src\/config\.js\. web-app:src\/config\.js:3\n<\/repo_findings>/);
+    assert.match(all, /What the source repositories show/);
+    assert.deepEqual(s.repoDirs, []);
+  }
+  const c = getCandidate(id);
+  assert.equal(c.repoFindings.text, FINDINGS);
+  assert.deepEqual(c.repoFindings.repos, ['web-app']);
+  const ex = c.repoAccess.exploration;
+  assert.equal(ex.status, 'ok');
+  assert.equal(ex.repoContext, true);
+  assert.equal(ex.turns, 3);
+  assert.equal(ex.costUsd, 0.1);
+  assert.equal(ex.transcript, '/t');
+  assert.deepEqual(c.repoAccess.exposed, ['web-app']);
+});
+
+test('authorCandidate: a skipped or failed exploration leaves the messages byte-identical to the disabled run', async (t) => {
+  const base = await runAuthor(t, { config: testConfig(), exploreRepos: null });
+  for (const exploreRepos of [skipExplore('no_repos'), async () => ({ findings: null, status: 'failed', reason: 'no_verified_findings', stats: { at: 'now' } })]) {
+    const r = await runAuthor(t, { config: exploreCfg(), exploreRepos });
+    // Different skill names per run; compare with the name normalised.
+    const norm = (run) => JSON.stringify(run.seen[0].messages).replace(/ms-test-[a-z]+-[0-9a-f]+/g, 'NAME');
+    assert.equal(norm(r), norm(base));
+    const c = getCandidate(r.id);
+    assert.equal(c.repoFindings, undefined);
+    assert.equal(c.repoAccess.exploration.repoContext, false);
+    assert.equal(c.status, 'awaiting_review');
+  }
+});
+
+test("authorCandidate: onFailure 'fail' fails the candidate with the reason and makes no drafting call", async (t) => {
+  const { out, seen } = await runAuthor(t, { config: exploreCfg({ onFailure: 'fail' }), exploreRepos: skipExplore('spend_headroom') });
+  assert.equal(out.status, 'failed');
+  assert.match(out.failureReason, /spend_headroom/);
+  assert.equal(seen.length, 0);
+});
+
+test('authorCandidate: a spend-cap or auth error from the explorer fails the candidate and rethrows', async (t) => {
+  const skillName = `ms-test-explore-throw-${randomHex(4)}`;
   const candidate = createCandidate({ skillName, clusterId: 'c1', clusterKind: 'authoring', preAuthor: CLEARED });
   t.after(() => cleanup(candidate));
+  await assert.rejects(authorCandidate(candidate.id, {
+    config: exploreCfg(), sessions: [], pushCandidateBranch: noopPush, chatCompletion: async () => assert.fail('no draft call'),
+    exploreRepos: async () => { throw Object.assign(new Error('no key'), { code: 'auth' }); },
+  }), /no key/);
+  const c = getCandidate(candidate.id);
+  assert.equal(c.status, 'failed');
+  assert.match(c.failureReason, /no key/);
+});
 
-  let seenRepoDirs = 'unset';
-  const chatCompletion = async (_req, opts) => { seenRepoDirs = opts.repoDirs; return fakeChatResponse(JSON.stringify({ files: goodFiles(skillName), rationale: 'r' })); };
-  const runGates = async () => ({ overallPass: true, structureScore: 92, passingScore: 85, rows: [] });
-
-  await authorCandidate(candidate.id, {
-    config: testConfig({ provider: 'some-remote-api' }), chatCompletion, runGates, pushCandidateBranch: noopPush, sessions: [],
+test('authorCandidate: a brief candidate never explores', async (t) => {
+  let called = 0;
+  const { id } = await runAuthor(t, {
+    config: exploreCfg(), exploreRepos: async () => { called++; },
+    candidate: { clusterId: null, clusterKind: 'brief', brief: { purpose: 'do a thing', steps: 'a', constraints: 'b' } },
   });
-
-  const rec = getCandidate(candidate.id).repoAccess;
-  assert.equal(rec.supported, false, 'only the local CLI harnesses can read repos');
-  assert.match(rec.reason, /session transcript only/);
-  assert.deepEqual(seenRepoDirs, [], 'no repos handed to a provider that cannot read them');
+  assert.equal(called, 0);
+  assert.equal(getCandidate(id).repoAccess.exploration.reason, 'brief');
 });
 
 // ─── the finish line is the approval bar ─────────────────────────────────────

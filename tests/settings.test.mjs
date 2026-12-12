@@ -91,6 +91,10 @@ test('describeSettings reports every settable field with its help text', (t) => 
       'authoring.byHarness.api.effort', 'authoring.byHarness.api.model',
       'authoring.byHarness.claude-code.effort', 'authoring.byHarness.claude-code.model',
       'authoring.byHarness.kiro-cli.effort', 'authoring.byHarness.kiro-cli.model',
+      // Writable over HTTP deliberately: whether and how far the read-only explorer looks at repos before
+      // drafting. Bounded server-side (maxTurns <= 40, maxUsd <= the monthly cap); it can only spend within
+      // the existing caps, and the egress consent is the repo list, not these switches.
+      'authoring.explore.enabled', 'authoring.explore.gitLog', 'authoring.explore.maxTurns', 'authoring.explore.maxUsd', 'authoring.explore.repos',
       'authoring.monthlyTokenBudget', 'authoring.provider',
       // Writable over HTTP deliberately: per-harness monthly budgets. They only set the bars the
       // usage card draws; nothing reads them to start or stop spending, so the worst case of abuse
@@ -323,4 +327,51 @@ test('authoring.repoAccess is no longer a setting', (t) => {
   isolateConfig(t);
   assert.throws(() => patchConfigOverride({ 'authoring.repoAccess': false }), ConfigWriteError);
   assert.equal(Object.hasOwn(describeSettings(), 'authoring.repoAccess'), false);
+});
+
+test('authoring.explore switches are settable and take effect on the next getConfig()', (t) => {
+  isolateConfig(t);
+  patchConfigOverride({
+    'authoring.explore.enabled': false, 'authoring.explore.repos': 'all',
+    'authoring.explore.maxUsd': 0.75, 'authoring.explore.maxTurns': 20, 'authoring.explore.gitLog': false,
+  });
+  const e = getConfig().authoring.explore;
+  assert.deepEqual([e.enabled, e.repos, e.maxUsd, e.maxTurns, e.gitLog], [false, 'all', 0.75, 20, false]);
+  assert.equal(e.maxTokens, 350000, 'the keys the UI cannot write keep their defaults');
+  assert.equal(describeSettings(getConfig())['authoring.explore.maxTurns'].value, 20);
+});
+
+test('authoring.explore validation refuses bad values and writes nothing', (t) => {
+  isolateConfig(t);
+  const bad = [
+    ['authoring.explore.enabled', 'yes'], ['authoring.explore.gitLog', 1],
+    ['authoring.explore.repos', 'everything'], ['authoring.explore.repos', ['a']],
+    ['authoring.explore.maxTurns', 0], ['authoring.explore.maxTurns', 41], ['authoring.explore.maxTurns', 2.5], ['authoring.explore.maxTurns', '5'],
+    ['authoring.explore.maxUsd', 0], ['authoring.explore.maxUsd', -1], ['authoring.explore.maxUsd', Infinity], ['authoring.explore.maxUsd', '1'],
+  ];
+  for (const [k, v] of bad) {
+    assert.throws(() => patchConfigOverride({ 'authoring.explore.maxTurns': 5, [k]: v }), ConfigWriteError, `${k}=${String(v)}`);
+  }
+  assert.equal(existsSync(CONFIG_OVERRIDE_PATH), false, 'a rejected patch must not write any key of it');
+  assert.throws(() => patchConfigOverride({ 'authoring.explore.maxTokens': 5000 }), ConfigWriteError, 'file-only keys stay off the allowlist');
+  assert.throws(() => patchConfigOverride({ 'authoring.explore.denyGlobs': [] }), ConfigWriteError);
+});
+
+test('authoring.explore.maxUsd cannot exceed the combined monthly cap', (t) => {
+  isolateConfig(t);
+  patchConfigOverride({ 'budgets.totalMonthlyUsd': 5 });
+  assert.throws(() => patchConfigOverride({ 'authoring.explore.maxUsd': 5.01 }), ConfigWriteError);
+  patchConfigOverride({ 'authoring.explore.maxUsd': 5 });
+  assert.equal(getConfig().authoring.explore.maxUsd, 5);
+  patchConfigOverride({ 'budgets.totalMonthlyUsd': 0 });
+  patchConfigOverride({ 'authoring.explore.maxUsd': 100 });
+  assert.equal(getConfig().authoring.explore.maxUsd, 100, 'no cap, no ceiling');
+});
+
+test('the settings payload describes the explore keys for the page', () => {
+  const d = describeSettings(getConfig({ fresh: true }));
+  for (const k of ['enabled', 'repos', 'maxUsd', 'maxTurns', 'gitLog']) {
+    assert.ok(d[`authoring.explore.${k}`]?.label && d[`authoring.explore.${k}`]?.help, k);
+  }
+  assert.deepEqual(d['authoring.explore.repos'].values, ['sessions', 'all']);
 });
