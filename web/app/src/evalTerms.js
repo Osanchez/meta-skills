@@ -307,3 +307,22 @@ export function describeOverlapDelta(delta) {
   if (pp === 0) return 'unchanged';
   return `\u2248${pp}pp ${delta > 0 ? 'closer to its nearest neighbour' : 'further from its nearest neighbour'}`;
 }
+
+/**
+ * The one-line "what is this stage waiting on" text for an evaluation row. Pure so the wording is
+ * testable. A row with recorded runs can never say "no agent has run it": that sentence is only
+ * true when runCount is 0, and printing it next to "4 runs" contradicts itself.
+ */
+export function stageDetail(row, stepLabel = (id) => id, stepCount = 2) {
+  const runs = Number(row.runCount) || 0;
+  if (row.notInLibrary) return runs > 0 ? `not in the library · ${runs} run(s) recorded` : 'not in the library';
+  if (row.stale?.length) return `${row.stale.map(stepLabel).join(' + ')} measured on an older version`;
+  if (row.missing?.length === stepCount) {
+    return runs > 0 ? `${runs} run(s) recorded, no complete result yet` : 'no agent has run it';
+  }
+  if (row.missing?.length) return `${row.missing.map(stepLabel).join(' + ')} never run`;
+  if (row.underpowered?.length) {
+    return `${row.underpowered.map(stepLabel).join(' + ')} has ${Math.min(...row.underpowered.map((id) => row.k[id]))} run(s) per side, needs ${row.minK}`;
+  }
+  return `runs per side: ${row.k.lift} lift, ${row.k.regression} regression`;
+}

@@ -140,3 +140,27 @@ test('an unmeasured half can never be stale — it is missing, which is a differ
   assert.deepEqual(r.missing, ['lift', 'regression']);
   assert.equal(r.state, 'screened');
 });
+
+import { evaluationStateOutsideLibrary } from '../lib/eval-state.mjs';
+import { stageDetail } from '../web/app/src/evalTerms.js';
+
+test('an in-review candidate takes its stage from its results and links to its review entry', () => {
+  const r = evaluationStateOutsideLibrary(snap({ liftMeasured: true, liftVintage: CURRENT, liftK: 2 }), { id: 'c1', status: 'awaiting_review' });
+  assert.equal(r.state, 'piloted');
+  assert.equal(r.inReview.id, 'c1');
+  assert.equal(r.notInLibrary, false);
+});
+
+test('a skill in neither the library nor review is "not in the library", not unreadable', () => {
+  const r = evaluationStateOutsideLibrary(null, null);
+  assert.equal(r.state, 'unscreened');
+  assert.equal(r.notInLibrary, true);
+  assert.equal(r.inReview, null);
+  assert.match(stageDetail({ ...r, runCount: 4 }), /not in the library/);
+});
+
+test('"no agent has run it" is impossible when runs were recorded', () => {
+  const base = { missing: ['lift', 'regression'], stale: [], underpowered: [], k: { lift: 0, regression: 0 }, minK: 3 };
+  assert.equal(stageDetail({ ...base, runCount: 0 }), 'no agent has run it');
+  assert.doesNotMatch(stageDetail({ ...base, runCount: 4 }), /no agent has run it/);
+});

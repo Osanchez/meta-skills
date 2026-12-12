@@ -9,8 +9,11 @@
 import { HttpError, sendJson, readJsonBody } from '../http-util.mjs';
 import { readEvalSessions, groupSessionsBySkill } from '../../lib/skill-eval-log.mjs';
 import { readTier3Result } from '../../lib/skill-eval.mjs';
-import { readLibraryEvals, skillOverlapHistory, skillScoreHistory, snapshotLibrary } from '../../lib/library-eval.mjs';
-import { evaluationState, EVAL_STATES, EVAL_STEPS } from '../../lib/eval-state.mjs';
+import { readLibraryEvals, skillOverlapHistory, skillScoreHistory, snapshotLibrary, snapshotSkill } from '../../lib/library-eval.mjs';
+import { evaluationState, evaluationStateOutsideLibrary, EVAL_STATES, EVAL_STEPS } from '../../lib/eval-state.mjs';
+import { listCandidates } from '../../lib/candidates.mjs';
+import { STAGING_DIR } from '../../lib/paths.mjs';
+import { join } from 'node:path';
 
 export function registerEvalRoutes(router) {
   router.get('/api/evals', async (req, res, { query }) => {
@@ -64,11 +67,17 @@ export function registerEvalRoutes(router) {
 
     // A skill with recorded runs but no snapshot entry (deleted from .ai-shared/skills after being
     // measured) would otherwise vanish along with the evidence that it was ever evaluated.
+    // A candidate still in review is not "removed": its SKILL.md lives in its staging dir, so the
+    // free checks are read from there and its stage comes from its real results.
+    const openCandidates = listCandidates({ actionable: true });
     for (const [name, g] of grouped) {
       if (snapshot.skills.some((s) => s.name === name)) continue;
+      const cand = openCandidates.find((c) => c.skillName === name) ?? null;
+      let staged = null;
+      if (cand) { try { staged = snapshotSkill(name, join(STAGING_DIR, cand.id)); } catch { staged = null; } }
       rows.push({
-        skill: name, state: 'unscreened', missing: EVAL_STEPS.map((s) => s.id), stale: [],
-        underpowered: [], nextStep: null, nextCommand: null, k: { lift: 0, regression: 0 }, minK: 3,
+        skill: name,
+        ...evaluationStateOutsideLibrary(staged, cand ? { id: cand.id, status: cand.status } : null),
         runs: g.runs.map(strip), runCount: g.runCount, measuredRuns: g.measuredRuns,
         incomplete: g.incomplete, lastRunAt: g.lastRunAt, tokens: g.tokens, costUsd: g.costUsd,
         latest: { lift: g.latest.lift?.evalId ?? null, regression: g.latest.regression?.evalId ?? null },
@@ -76,7 +85,7 @@ export function registerEvalRoutes(router) {
         latestByHarness: Object.fromEntries(Object.entries(g.latestByHarness).map(([h, v]) => [h, {
           lift: v.lift?.evalId ?? null, regression: v.regression?.evalId ?? null,
         }])),
-        removed: true,
+        removed: !cand,
       });
     }
 

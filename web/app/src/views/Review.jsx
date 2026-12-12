@@ -1769,12 +1769,17 @@ function Metric({ label, value }) {
 // Highlights of a SINGLE (the most recent) captured session — the summary pinned at the very top,
 // so you land on "what just happened" and can jump into it.
 function FeaturedSession({ s }) {
-  if (!s) return null;
+  // Collapses entirely when there is nothing to show, rather than leaving an empty card's height.
+  if (!s?.classification) return null;
   const c = s.classification;
   const areas = (c.featureAreas || []).map((f) => (f.subArea ? `${f.area}/${f.subArea}` : f.area));
   const durationMin = s.finalizedAt && s.startedAt ? Math.max(1, Math.round((new Date(s.finalizedAt) - new Date(s.startedAt)) / 60000)) : null;
   return (
-    <Card className="animate-rise">
+    // No `animate-rise` here: that animation starts at opacity 0 and only becomes visible once the
+    // browser advances it. A window that is hidden, occluded or throttled while this card mounts (it
+    // mounts first, with the page) never advances it, which left a card-sized EMPTY band above the
+    // Pipeline card. The latest session is the first thing on the page; it must not depend on motion.
+    <Card>
       <div className="flex items-center justify-between">
         <SectionTitle info="The most recently recorded session. The title comes from its Jira ticket and the description from its GitHub PR.">Latest session</SectionTitle>
         <SessionShape s={s} />

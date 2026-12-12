@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { useApi } from '../useApi.js';
 import { Card, SectionTitle, StatCard, Pill, Empty, Loading, ErrorNote, Modal } from '../components/ui.jsx';
 import { DataTable } from '../components/DataTable.jsx';
-import { TERMS, explainLift, explainRegression, explainVerdict, describeOverlap } from '../evalTerms.js';
+import { TERMS, stageDetail, explainLift, explainRegression, explainVerdict, describeOverlap } from '../evalTerms.js';
 import { HarnessBadge, HarnessList } from '../components/HarnessBadge.jsx';
 import { harnessMeta, parseGroupKey, resultGroupKey } from '../harness.js';
 import { readTargets, writeTargets } from '../probeFrontmatter.js';
@@ -398,18 +398,18 @@ function ProcessHeader({ states, counts, total, selected, onSelect }) {
 function StateCell({ row, states, steps }) {
   const def = states.find((s) => s.id === row.state);
   const stepLabel = (id) => steps.find((s) => s.id === id)?.label ?? id;
-  const detail = row.stale?.length
-    ? `${row.stale.map(stepLabel).join(' + ')} measured on an older version`
-    : row.missing?.length === steps.length
-      ? 'no agent has run it'
-      : row.missing?.length
-        ? `${row.missing.map(stepLabel).join(' + ')} never run`
-        : row.underpowered?.length
-          ? `${row.underpowered.map(stepLabel).join(' + ')} has ${Math.min(...row.underpowered.map((id) => row.k[id]))} run(s) per side, needs ${row.minK}`
-          : `runs per side: ${row.k.lift} lift, ${row.k.regression} regression`;
+  const detail = stageDetail(row, stepLabel, steps.length);
   return (
     <div>
-      <Pill tone={def?.tone || 'muted'}>{def?.label || row.state}</Pill>
+      {row.notInLibrary
+        ? <Pill tone="muted">Not in the library</Pill>
+        : <Pill tone={def?.tone || 'muted'}>{def?.label || row.state}</Pill>}
+      {row.inReview && (
+        <Link className="ml-1.5 inline-block align-middle" to={`/review?candidate=${encodeURIComponent(row.inReview.id)}`}
+          onClick={(e) => e.stopPropagation()} title="This skill is a candidate still in review. Open its Review entry.">
+          <Pill tone="accent">In review</Pill>
+        </Link>
+      )}
       <div className="mt-0.5 text-[11px] text-muted">{detail}</div>
     </div>
   );
