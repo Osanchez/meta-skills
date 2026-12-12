@@ -40,16 +40,21 @@ uncited or unverifiable findings are dropped. Auto-fix reuses the saved findings
 exploring again. A per-exploration cap ($1.00 by default) sits under the monthly cap. If an
 exploration fails, drafting continues without repo context and the draft is marked "no repo
 context". Listing a repo in Settings means excerpts of its code are sent to the configured provider.
-In the demo, one exploration of the demo repo took 5 turns, cost $0.13 and kept 18 cited findings
-(12 uncited or unverifiable ones were dropped). See
+In the demo, two explorations of the demo repo each took 5 turns and cost about $0.13 to $0.14.
+The first kept 18 cited findings and dropped 12 it could not verify; the second, shown on the
+Review page below, kept 21 and dropped none. See
 [configuration](docs/configuration.md#repo-aware-drafting-authoringexplore) and
 [design notes](docs/design-notes.md#repo-aware-drafting-explore-then-draft).
+
+![Explore repos before drafting settings](docs/images/settings-explore.png)
+
+*Settings: the "Explore repos before drafting" card, with the on/off switch, repo scope, spend limit, turn limit and git history option.*
 
 ## Screenshots
 
 ![Review queue](docs/images/review.png)
 
-*Review queue: the pipeline from capture to review, and the drafted skill.*
+*Review page for a draft: the "Explored repos" panel (repo flowestra, 5 turns, $0.1383, 21 citations kept, 0 dropped), then the gate list.*
 
 ![Evaluation](docs/images/evals.png)
 
