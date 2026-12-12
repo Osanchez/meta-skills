@@ -27,6 +27,11 @@
       "minFailures": 2,
       "windowDays": 30
     },
+    "reviseInPlace": {
+      "_note": "When a new draft is a near-copy of a LIVE library skill, revise that skill in place (an `extend` candidate) instead of authoring a second one. minOverlap is the calibrated duplicate band (lib/skill-overlap.mjs). An open heal on the same skill defers the extend.",
+      "enabled": true,
+      "minOverlap": 0.6
+    },
     "motif": {
       "minSupport": 2,
       "preferredSupport": 3,
@@ -54,6 +59,11 @@
       "minPromptCohesion": 0.1,
       "minPromptOverlap": 0.3,
       "hardBlockDaysAtSupport": 3,
+      "deadEnd": {
+        "_note": "Dead-end gate: blocks a cluster when more than maxFailedShare of its members ended in a failed test or build, so a skill is not authored from work that did not succeed. Clusters with no recognised test runner give no verdict and only warn.",
+        "enabled": true,
+        "maxFailedShare": 0.5
+      },
       "refuseHarnessSelfWork": true,
       "blobStrategy": "containment",
       "rejectionMemory": {
@@ -79,6 +89,26 @@
         "repos": 0.03
       }
     }
+  },
+  "corrections": {
+    "_note": "Correction signals (lib/corrections.mjs): a user turn within windowTurns after a library skill fired that pushes back on it. A skill corrected in at least minSessions sessions AND at least minRate of its sessions in the window gets a heal draft right away; createCandidates=false would make it report-only. The 25% rate and 2 sessions are first guesses, not measured. Only turn references are kept, never the text.",
+    "enabled": true,
+    "windowTurns": 1,
+    "minSessions": 2,
+    "minRate": 0.25,
+    "createCandidates": true
+  },
+  "lifecycle": {
+    "_note": "Library lifecycle (lib/skill-lifecycle.mjs): a skill with no real fire in staleDays is proposed for archiving. Nothing is removed until the proposal is accepted and its PR merges; archiving moves the skill to archiveDir (restorable) and never deletes it. A dismissed proposal is snoozed for snoozeDays.",
+    "staleDays": 30,
+    "snoozeDays": 90,
+    "archiveDir": ".ai-shared/archive/skills"
+  },
+  "consolidate": {
+    "_note": "Consolidation of overlapping live skills into one. Skill pairs scoring at least minOverlap form a group of at most maxGroup skills; minContainment is the one-way containment split (lib/skill-overlap.mjs) that separates a skill nested inside another from a true overlap. Pinned skills are never absorbed.",
+    "minOverlap": 0.45,
+    "maxGroup": 4,
+    "minContainment": 0.8
   },
   "canary": {
     "_note": "Thresholds for the canary-monitor job's post-merge scoring (lib/canary.mjs). A merged skill with fewer than minSamples post-merge invocations is reported insufficient_data, never ok or regressed.",
@@ -217,6 +247,10 @@
       "canary-monitor": {
         "enabled": false,
         "cron": "0 8 * * *"
+      },
+      "library-lifecycle": {
+        "enabled": false,
+        "cron": "0 9 * * 1"
       },
       "tier3-watch": {
         "enabled": false,

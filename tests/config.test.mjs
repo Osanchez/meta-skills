@@ -152,3 +152,22 @@ test('METASKILLS_IN_CONTAINER=1 disables the install-update job by default; unse
     getConfig({ fresh: true });
   }
 });
+
+test('Hermes-feature config keys ship with their defaults (user overrides applied)', () => {
+  const c = getConfig({ fresh: true });
+  assert.deepEqual(
+    { ...c.corrections, _note: undefined },
+    { _note: undefined, enabled: true, windowTurns: 1, minSessions: 2, minRate: 0.25, createCandidates: true },
+  );
+  assert.equal(c.lifecycle.staleDays, 30);
+  assert.equal(c.lifecycle.snoozeDays, 90);
+  assert.equal(c.lifecycle.archiveDir, '.ai-shared/archive/skills');
+  assert.equal(c.clustering.preAuthor.deadEnd.enabled, true);
+  assert.equal(c.clustering.preAuthor.deadEnd.maxFailedShare, 0.5);
+  assert.equal(c.clustering.reviseInPlace.enabled, true);
+  assert.equal(c.clustering.reviseInPlace.minOverlap, 0.6);
+  assert.equal(c.consolidate.minOverlap, 0.45);
+  assert.equal(c.consolidate.maxGroup, 4);
+  assert.equal(c.consolidate.minContainment, 0.8);
+  assert.deepEqual(c.scheduler.jobs['library-lifecycle'], { enabled: false, cron: '0 9 * * 1' });
+});

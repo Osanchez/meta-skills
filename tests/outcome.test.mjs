@@ -85,3 +85,14 @@ test('inSessionOutcome reads a python -m unittest run after a cd prefix, like py
   assert.equal(inSessionOutcome(ran('..\n----\nRan 2 tests in 0.001s\n\nOK\n')), 'success');
   assert.equal(inSessionOutcome(ran('F.\nRan 2 tests in 0.002s\n\nFAILED (failures=1)\n')), 'failure');
 });
+
+test('finalConclusiveRun honours the span and matches inSessionOutcome on the full span', async () => {
+  const { finalConclusiveRun } = await import('../lib/outcome.mjs');
+  const step = (cmd, out) => ({ tool_name: 'Bash', tool_input: { command: cmd }, tool_response: { stdout: out } });
+  const steps = [step('node --test x', '# fail 0\n'), step('ls', 'x'), step('node --test x', '# fail 3\n'), step('node --test x', '..... [100%]')];
+  assert.equal(finalConclusiveRun(steps), 'failure', 'inconclusive trailing run is skipped');
+  assert.equal(finalConclusiveRun(steps), inSessionOutcome({ steps }));
+  assert.equal(finalConclusiveRun(steps, 0, 1), 'success', 'span ends before the failing run');
+  assert.equal(finalConclusiveRun(steps, 1, 1), null, 'no test command in the span');
+  assert.equal(finalConclusiveRun([]), null);
+});

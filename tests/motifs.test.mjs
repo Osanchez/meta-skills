@@ -412,3 +412,22 @@ test('a read-only window gets empty writeFiles and empty changedRepos — arrays
   assert.ok(m.readFiles.includes('web-app/billing/billing_common.py'),
     'the file is only ever named inside the command string, which is the whole reason this facet exists');
 });
+
+test('finalRun is the last conclusive test verdict inside the window, not the session', () => {
+  const green = (s) => ({ ...s, tool_response: { stdout: '# fail 0\n', stderr: '' } });
+  const red = (s) => ({ ...s, tool_response: { stdout: '# fail 2\n', stderr: '' } });
+  const r = segmentSession(session('sess-final-run', {
+    steps: [
+      ...job(1, 'billing', 0).map((s) => (s.tool_input?.command === 'pytest tests/test_views.py' ? green(s) : s)),
+      bash('grep -rn cluster .ai-shared/metaskills/lib/', at(43)),
+      write('/home/dev/dev-tools/.ai-shared/metaskills/lib/cluster.mjs', at(44)),
+      bash('npm run ms:selftest', at(45)),
+      edit('/home/dev/dev-tools/.ai-shared/metaskills/lib/cluster.mjs', at(46)),
+      bash('grep -rn shapeKey .ai-shared/metaskills/lib/', at(47)),
+      red(bash('npm run ms:selftest', at(48))),
+    ],
+  }));
+  assert.equal(r.motifs.length, 2);
+  assert.equal(r.motifs[0].finalRun, 'success');
+  assert.equal(r.motifs[1].finalRun, 'failure', 'the window ends red even though an earlier window was green');
+});

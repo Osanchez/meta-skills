@@ -96,3 +96,28 @@ test('the author prompt carries Schema gate prohibited patterns, straight from t
   // And it must say WHY the transcript is not a template to copy.
   assert.match(user, /real transcript/i);
 });
+
+test('every DO_NOT_CAPTURE label appears in author, brief and each revise mode', async () => {
+  const { DO_NOT_CAPTURE } = await import('../lib/capture-rules.mjs');
+  const { buildBriefMessages, REVISE_MODES } = await import('../lib/prompt.mjs');
+  assert.deepEqual(REVISE_MODES, ['heal', 'correction', 'extend', 'consolidate']);
+  const prompts = {
+    author: buildAuthorMessages({ skillName: 'p', cluster: fakeCluster(), sessions: [] }),
+    brief: buildBriefMessages({ skillName: 'p', brief: { purpose: 'x' }, guideExcerpt: '' }),
+  };
+  for (const mode of REVISE_MODES) {
+    prompts[mode] = buildReviseMessages({
+      skillName: 'p', cluster: fakeCluster(), sessions: fakeSessions(), liveSkillContent: 'LIVE', mode,
+      corrections: ['s1#turn4'], members: [{ skill: 'a', skillContent: 'A BODY', contractContent: 'A CONTRACT' }],
+    });
+  }
+  for (const [name, msgs] of Object.entries(prompts)) {
+    const text = msgs.map((m) => m.content).join('\n');
+    for (const { label } of DO_NOT_CAPTURE) assert.ok(text.includes(label), `${name} must list: ${label}`);
+    assert.doesNotMatch(text, /\{\{[A-Z_]+\}\}/, `${name} left a placeholder unfilled`);
+  }
+  assert.match(prompts.consolidate[1].content, /A CONTRACT/);
+  assert.match(prompts.correction[1].content, /s1#turn4/);
+  assert.match(prompts.extend[0].content, /MODE extend/);
+  assert.throws(() => buildReviseMessages({ skillName: 'p', cluster: fakeCluster(), sessions: [], liveSkillContent: '', mode: 'nope' }));
+});

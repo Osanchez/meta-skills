@@ -9,6 +9,7 @@ import { readNdjson } from '../lib/store.mjs';
 import { saveSession, deleteSession } from '../lib/session-store/index.mjs';
 import { AUDIT_LOG_PATH, candidatePath } from '../lib/paths.mjs';
 import { randomHex } from './corpus.mjs';
+import { revisionsFor } from '../lib/skill-revisions.mjs';
 
 function cleanupCandidate(id) {
   rmSync(candidatePath(id), { force: true });
@@ -206,4 +207,52 @@ test('checkMergedSkills records an audit entry naming the merged candidate and t
   assert.equal(auditEntries.length, 1);
   assert.equal(auditEntries[0].candidateId, candidate.id);
   assert.equal(auditEntries[0].healCandidateId, heal.id);
+});
+
+test('scoreMergedSkill: window is [mergedAt, nextMergedAt); closed window is superseded and rev1 ignores rev3 sessions', () => {
+  const skillName = `ms-test-win-${randomHex(4)}`;
+  const t = (d) => `2026-01-${d}T00:00:00.000Z`;
+  const cands = [
+    { id: 'r1', skillName, status: 'merged', mergedAt: t('01') },
+    { id: 'r2', skillName, status: 'merged', mergedAt: t('10') },
+    { id: 'r3', skillName, status: 'merged', mergedAt: t('20') },
+  ];
+  const sessions = [
+    ...['02', '03', '04'].map((d) => fakeSession({ skillName, outcome: 'failure', finalizedAt: t(d) })),
+    fakeSession({ skillName, outcome: 'success', finalizedAt: t('12') }),
+    ...['21', '22'].map((d) => fakeSession({ skillName, outcome: 'success', finalizedAt: t(d) })),
+  ];
+  const revs = revisionsFor(skillName, cands);
+  const [s1, s2, s3] = cands.map((c, i) => scoreMergedSkill(c, sessions, config, revs[i]));
+
+  assert.equal(s1.invocations, 3, 'rev1 only sees its own window');
+  assert.equal(s1.status, 'superseded', 'closed window never reads regressed');
+  assert.equal(s1.scoredStatus, 'regressed');
+  assert.deepEqual(s1.revision, { generation: 1, of: 3 });
+  assert.equal(s2.invocations, 1);
+  assert.equal(s3.invocations, 2);
+  assert.equal(s3.status, 'insufficient_data');
+});
+
+test('scoreMergedSkill: zero uses in an open window is untouched, distinct from insufficient_data', () => {
+  const skillName = `ms-test-untouched-${randomHex(4)}`;
+  const c = { id: 'u1', skillName, status: 'merged', mergedAt: '2026-01-01T00:00:00.000Z' };
+  const [rev] = revisionsFor(skillName, [c]);
+  assert.equal(scoreMergedSkill(c, [], config, rev).status, 'untouched');
+  assert.equal(scoreMergedSkill(c, [], config).status, 'untouched');
+});
+
+test('checkMergedSkills: regression confined to a superseded revision raises no heal', async (t) => {
+  const skillName = `ms-test-closed-${randomHex(4)}`;
+  const first = mergedCandidate(skillName, '2026-01-01T00:00:00.000Z');
+  const second = mergedCandidate(skillName, '2026-01-10T00:00:00.000Z');
+  const sessions = await Promise.all(['02', '03', '04'].map((d) => (
+    seedSession({ skillName, outcome: 'failure', finalizedAt: `2026-01-${d}T00:00:00.000Z` }))));
+  t.after(async () => { cleanupCandidate(first.id); cleanupCandidate(second.id); await cleanupSessions(sessions); });
+
+  const result = await checkMergedSkills({ config });
+  assert.equal(result.healCreated, 0);
+  assert.equal(getCandidate(first.id).canary.status, 'superseded');
+  assert.equal(getCandidate(second.id).canary.status, 'untouched');
+  assert.equal(listCandidates().filter((c) => c.clusterId === `canary::${skillName}`).length, 0);
 });

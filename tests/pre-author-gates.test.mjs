@@ -416,6 +416,9 @@ test('preAuthorPolicy reads the thresholds from config and falls back per-field'
     blobStrategy: undefined,
     // What a rejected draft does to later drafts — report-only by default (lib/rejections.mjs).
     rejectionMemory: REJECTION_DEFAULTS,
+    deadEnd: { enabled: true, maxFailedShare: 0.5 },
+    reviseInPlace: true,
+    reviseMinOverlap: 0.6,
   });
   const p = preAuthorPolicy({ clustering: { preAuthor: { minSupport: 5 } } });
   assert.equal(p.minSupport, 5);
@@ -644,4 +647,75 @@ test('sessions whose only verification is `python3 -m unittest discover -s tests
     member('s-c', { day: '2026-08-23', verificationSink: profiles[2].verificationSink }),
   ], { verificationSink: sinks }));
   assert.equal(checkFor(r, 'no-verification-sink').pass, true);
+});
+
+// ─── final-run ──────────────────────────────────────────────────────────────
+const withRuns = (...runs) => runs.map((fr, i) => member(`s-${i}`, { day: `2026-08-2${i + 1}`, finalRun: fr }));
+
+test('final-run blocks when every member ended with failing checks', () => {
+  const r = gates(cluster(withRuns('failure', 'failure')));
+  assert.equal(checkFor(r, 'final-run').pass, false);
+  assert.ok(r.blocking.some((c) => c.id === 'final-run'));
+  assert.equal(r.pass, false);
+});
+
+test('final-run passes when 1 of 3 members with a verdict failed', () => {
+  const r = gates(cluster(withRuns('failure', 'success', 'success')));
+  assert.equal(checkFor(r, 'final-run').pass, true);
+  assert.ok(!r.blocking.some((c) => c.id === 'final-run'));
+});
+
+test('final-run with no verdicts is an UNMEASURED warning, never a pass', () => {
+  const r = gates(cluster(withRuns(null, undefined)));
+  const c = checkFor(r, 'final-run');
+  assert.equal(c.pass, false);
+  assert.equal(c.severity, 'warn');
+  assert.match(c.detail, /UNMEASURED/);
+  assert.ok(r.warnings.some((w) => w.id === 'final-run'));
+});
+
+test('final-run can be disabled and its share is configurable', () => {
+  assert.ok(!ids(gates(cluster(withRuns('failure', 'failure')), { deadEnd: { enabled: false } })).includes('final-run'));
+  const r = gates(cluster(withRuns('failure', 'success', 'success')), { deadEnd: { maxFailedShare: 0.3 } });
+  assert.equal(checkFor(r, 'final-run').pass, false);
+});
+
+// ─── revise in place ────────────────────────────────────────────────────────
+const dupWith = (extra) => () => ({
+  nearest: { skill: 'report-view', overlap: 0.82, ...extra }, matches: [], isDuplicate: true, comparedAgainst: 5,
+});
+const okRuns = () => withRuns('success', 'success');
+
+test('a live duplicate redirects to a revision instead of blocking', () => {
+  const r = gates(cluster(okRuns()), { findOverlaps: dupWith({}), reviseInPlace: true });
+  const n = checkFor(r, 'novelty');
+  assert.equal(n.severity, 'redirect');
+  assert.equal(n.pass, false);
+  assert.deepEqual(r.reviseTarget, { skill: 'report-view', overlap: 0.82 });
+  assert.equal(r.pass, true, 'redirect is not a BLOCK');
+  assert.ok(!r.warnings.some((w) => w.id === 'novelty'), 'and not a WARN');
+});
+
+test('a pending-draft duplicate still blocks, and a split never redirects', () => {
+  const pending = gates(cluster(okRuns()), { findOverlaps: dupWith({ pending: true }), reviseInPlace: true });
+  assert.ok(pending.blocking.some((c) => c.id === 'novelty'));
+  assert.equal(pending.reviseTarget, null);
+  const split = gates(cluster(okRuns()), { findOverlaps: dupWith({ relationship: { kind: 'split' } }), reviseInPlace: true });
+  assert.ok(split.blocking.some((c) => c.id === 'novelty'));
+  assert.equal(split.reviseTarget, null);
+});
+
+test('without reviseInPlace a live duplicate blocks as before; below minOverlap it blocks', () => {
+  assert.ok(gates(cluster(okRuns()), { findOverlaps: dupWith({}) }).blocking.some((c) => c.id === 'novelty'));
+  const low = gates(cluster(okRuns()), { findOverlaps: dupWith({ overlap: 0.5 }), reviseInPlace: true });
+  assert.ok(low.blocking.some((c) => c.id === 'novelty'));
+});
+
+test('preAuthorPolicy carries the dead-end and revise-in-place settings; consolidate is exempt', () => {
+  const p = preAuthorPolicy({});
+  assert.deepEqual(p.deadEnd, { enabled: true, maxFailedShare: 0.5 });
+  assert.equal(p.reviseInPlace, true);
+  assert.equal(p.reviseMinOverlap, 0.6);
+  assert.equal(preAuthorExemption({ clusterKind: 'consolidate' }), 'consolidate');
+  assert.deepEqual(requirePreAuthorClearance({ id: 'c', clusterKind: 'consolidate' }), { cleared: true, exempt: 'consolidate' });
 });

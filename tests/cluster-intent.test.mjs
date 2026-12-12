@@ -308,3 +308,10 @@ test('unittest runs reach the verification sink, normalised like pytest', () => 
   ]) assert.deepEqual(mk('s', cmd).verificationSink, ['unittest'], cmd);
   assert.deepEqual(mk('s', 'pytest tests/a.py').verificationSink, ['pytest <target>']);
 });
+
+test('profileSession carries finalRun: last conclusive test verdict, null when none', () => {
+  const run = (stdout) => ({ ts, tool_name: 'Bash', tool_input: { command: 'node --test x' }, tool_response: { stdout, stderr: '' } });
+  assert.equal(profileSession(session('fr-red', { steps: [run('# fail 0\n'), run('# fail 1\n')] })).finalRun, 'failure');
+  assert.equal(profileSession(session('fr-green', { steps: [run('# fail 1\n'), run('# fail 0\n')] })).finalRun, 'success');
+  assert.equal(profileSession(session('fr-none', { steps: [bash('ls')] })).finalRun, null);
+});

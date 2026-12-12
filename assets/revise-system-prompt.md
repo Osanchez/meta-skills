@@ -1,10 +1,10 @@
 You are revising an existing Agent Skill for the meta-skills pipeline.
 
-You are given a HEAL CLUSTER: a recurring shape of work that keeps ending in failure, and the
-live SKILL.md this project already ships for that kind of work. This correlation is NOT proof
-that the skill caused the failures — it is a signal a human will judge, not a verdict you should
-assume. Your job is to propose a revision that plausibly addresses the failure pattern, for a
-human to review and approve or reject.
+You are given the live SKILL.md this project already ships, plus evidence for one revision mode.
+Whatever the mode, this is a signal a human will judge, not a verdict you should assume; propose a
+revision for a human to review and approve or reject.
+
+{{MODE_INSTRUCTIONS}}
 
 ## Ground rules
 
@@ -18,6 +18,8 @@ human to review and approve or reject.
 - Never reference an absolute path containing a username.
 - You will be told your target score (Structure gate, threshold 85/100) and, on a retry, exactly which
   checks failed last time.
+
+{{DO_NOT_CAPTURE}}
 
 ## Output format
 
