@@ -5,7 +5,9 @@ skill helps, when it stops helping, or when it breaks unrelated work. Meta-Skill
 that watches how agents actually work, drafts skills for the procedures that keep recurring,
 and measures each skill against runs without it. A person approves every skill before it ships.
 
-![Dashboard](docs/images/dashboard.png) <!-- TODO screenshot -->
+![Dashboard](docs/images/dashboard.png)
+
+*Dashboard: recorded sessions, work types, and what is awaiting review.*
 
 ## The loop
 
@@ -29,12 +31,13 @@ four skills about running the hub itself.
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Review clusters](docs/images/review-clusters.png) <!-- TODO screenshot --> | ![Review a candidate](docs/images/review-candidate.png) <!-- TODO screenshot --> |
-| Recurring procedures, grouped across sessions | A draft with its gate results and diff |
-| ![Skill detail](docs/images/skill-detail.png) <!-- TODO screenshot --> | ![Evals](docs/images/evals.png) <!-- TODO screenshot --> |
-| One skill, its history and its results | Lift, regression and routing results |
+![Review queue](docs/images/review.png)
+
+*Review queue: the pipeline from capture to review, and the drafted skill.*
+
+![Evaluation](docs/images/evals.png)
+
+*Evaluation: every skill's evaluation stage; the drafted skill has been piloted with a real agent run.*
 
 ## How evaluation works
 
@@ -61,7 +64,9 @@ A run in which the agent itself failed (for example, the provider rejected a cal
 counted as a measurement, and it blocks approval until the cause is fixed and the tests are rerun.
 You can run a drafted skill's tests from the Review page before approving it.
 
-<!-- TODO demo results -->
+## Demo run
+
+17 Claude Code sessions were recorded (16 demo tasks plus one early attempt that was interrupted) on a throwaway copy of a public repo (a small Python service and client); the 16 demo tasks were billed to an API key. Clustering found recurring procedures and drafted one skill (`edit-benchmark-fixture`) with Claude Opus 5.5 for about $0.18. Its first live test ran meta-skills' own agent on Claude Sonnet 5.5 in the per-user sandbox, once with and once without the skill (about $0.09). Both runs met 1 of 3 required checks, so the skill showed no lift in that single run and was not approved. This is the system working as intended: the approval gate wants evidence, and one run is below the consistency bar.
 
 ## Keeping the library healthy
 
