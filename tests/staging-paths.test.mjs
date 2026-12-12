@@ -118,3 +118,23 @@ test('pruneOrphanStaging removes staged packages whose candidate is gone, and ke
   assert.equal(removed.includes(live.id), false, 'a live candidate keeps its staged package');
   assert.equal(existsSync(join(STAGING_DIR, live.id)), true);
 });
+
+test('writeStagedSkill stamps lastReviewed with the staging date, overwriting a model-written value', () => {
+  const candidateId = `test-${randomHex(4)}`;
+  const skillName = `ms-test-skill-${randomHex(4)}`;
+  const md = '---\nname: x\nmetadata:\n  skillport:\n    category: testing\n    lastReviewed: "2025-06-01"\n---\nbody';
+  const noField = '---\nname: y\nmetadata:\n  skillport:\n    category: testing\n---\nbody';
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const file = join(stagingSkillDir(candidateId, skillName), 'SKILL.md');
+  try {
+    writeStagedSkill(candidateId, skillName, [{ path: 'SKILL.md', content: md }]);
+    const out = readFileSync(file, 'utf8');
+    assert.match(out, new RegExp(`lastReviewed: "${today}"`));
+    assert.doesNotMatch(out, /2025-06-01/);
+    writeStagedSkill(candidateId, skillName, [{ path: 'SKILL.md', content: noField }]);
+    assert.match(readFileSync(file, 'utf8'), new RegExp(`    lastReviewed: "${today}"\\n---`));
+  } finally {
+    rmSync(stagingSkillDir(candidateId, skillName), { recursive: true, force: true });
+  }
+});
