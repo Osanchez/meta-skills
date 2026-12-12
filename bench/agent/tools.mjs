@@ -53,42 +53,71 @@ const str = (description, extra = {}) => ({ type: 'string', description, ...extr
 const int = (description, extra = {}) => ({ type: 'integer', description, ...extra });
 const obj = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 
+/**
+ * Bounds the schemas no longer declare (strict tools reject minimum/maximum/minLength, so they are
+ * enforced here, before a handler runs). Numbers above `max` are clamped; numbers below `min` and
+ * empty required strings are refused with a clear error.
+ */
+export const INPUT_BOUNDS = {
+  Bash: { nonEmpty: ['command'], numbers: { timeout_ms: { min: 1, max: MAX_TIMEOUT_MS } } },
+  Read: { nonEmpty: ['file_path'], numbers: { offset: { min: 1 }, limit: { min: 1, max: CAPS.readLines } } },
+  Glob: { nonEmpty: ['pattern'] },
+  Grep: { nonEmpty: ['pattern'] },
+  Write: { nonEmpty: ['file_path'] },
+  Edit: { nonEmpty: ['file_path', 'old_string'] },
+  Skill: { nonEmpty: ['skill'] },
+};
+
+/** Apply INPUT_BOUNDS. @returns {{input}|{error}} */
+export function enforceBounds(name, input) {
+  const b = INPUT_BOUNDS[name];
+  if (!b) return { input };
+  const out = { ...input };
+  for (const k of b.nonEmpty ?? []) if (typeof out[k] === 'string' && out[k].length === 0) return { error: `${k} must not be empty` };
+  for (const [k, { min, max }] of Object.entries(b.numbers ?? {})) {
+    if (out[k] === undefined) continue;
+    if (min !== undefined && out[k] < min) return { error: `${k} must be at least ${min}, got ${out[k]}` };
+    if (max !== undefined && out[k] > max) out[k] = max;
+  }
+  return { input: out };
+}
+
 /** The tool definitions, in a fixed order. Provider-neutral: {name, description, inputSchema}. */
 export const TOOL_DEFINITIONS = [
   {
     name: 'Bash',
     description: `Run a shell command in the working directory. Output (stdout and stderr combined) is capped at ${CAPS.bashBytes / 1024} KB, keeping the start and the end. The exit code is reported. Default timeout ${DEFAULT_TIMEOUT_MS / 1000} s, maximum ${MAX_TIMEOUT_MS / 1000} s.`,
-    inputSchema: obj({ command: str('The command to run.', { minLength: 1 }), timeout_ms: int('Timeout in milliseconds.', { minimum: 1, maximum: MAX_TIMEOUT_MS }) }, ['command']),
+    inputSchema: obj({ command: str('The command to run.'), timeout_ms: int('Timeout in milliseconds.') }, ['command']),
   },
   {
     name: 'Read',
     description: `Read a text file with line numbers. Returns at most ${CAPS.readLines} lines; use offset (1-based first line) and limit to page.`,
-    inputSchema: obj({ file_path: str('Path to the file.', { minLength: 1 }), offset: int('1-based line to start at.', { minimum: 1 }), limit: int('Maximum lines to return.', { minimum: 1, maximum: CAPS.readLines }) }, ['file_path']),
+    inputSchema: obj({ file_path: str('Path to the file.'), offset: int('1-based line to start at.'), limit: int('Maximum lines to return.') }, ['file_path']),
   },
   {
     name: 'Glob',
     description: `List files matching a glob pattern (supports **, *, ?, {a,b}). At most ${CAPS.glob} paths.`,
-    inputSchema: obj({ pattern: str('Glob pattern, relative to path.', { minLength: 1 }), path: str('Directory to search. Defaults to the working directory.') }, ['pattern']),
+    inputSchema: obj({ pattern: str('Glob pattern, relative to path.'), path: str('Directory to search. Defaults to the working directory.') }, ['pattern']),
   },
   {
     name: 'Grep',
     description: `Search file contents with a JavaScript regular expression. Returns file:line:text for at most ${CAPS.grep} matches.`,
-    inputSchema: obj({ pattern: str('Regular expression.', { minLength: 1 }), path: str('File or directory to search. Defaults to the working directory.'), glob: str('Only search files matching this glob.') }, ['pattern']),
+    inputSchema: obj({ pattern: str('Regular expression.'), path: str('File or directory to search. Defaults to the working directory.'), glob: str('Only search files matching this glob.') }, ['pattern']),
   },
   {
     name: 'Write',
     description: 'Create or overwrite a file with the given content. Parent directories are created.',
-    inputSchema: obj({ file_path: str('Path to the file.', { minLength: 1 }), content: str('Full file content.') }, ['file_path', 'content']),
+    inputSchema: obj({ file_path: str('Path to the file.'), content: str('Full file content.') }, ['file_path', 'content']),
   },
   {
     name: 'Edit',
     description: 'Replace an exact string in a file. old_string must match exactly once unless replace_all is true.',
-    inputSchema: obj({ file_path: str('Path to the file.', { minLength: 1 }), old_string: str('Exact text to replace.', { minLength: 1 }), new_string: str('Replacement text.'), replace_all: { type: 'boolean', description: 'Replace every occurrence.' } }, ['file_path', 'old_string', 'new_string']),
+    inputSchema: obj({ file_path: str('Path to the file.'), old_string: str('Exact text to replace.'), new_string: str('Replacement text.'), replace_all: { type: 'boolean', description: 'Replace every occurrence.' } }, ['file_path', 'old_string', 'new_string']),
   },
   {
     name: 'Skill',
     description: 'Load a skill by name from the available skills list. Returns its SKILL.md and the list of its files (readable with Read).',
-    inputSchema: obj({ skill: str('Skill name.', { minLength: 1 }) }, ['skill']),
+    inputSchema: obj({ skill: str('Skill name.') }, ['skill']),
   },
 ];
 
@@ -298,7 +327,9 @@ export function createTools({ worktree, addDirs = [], skillsDir = null, sandbox 
       const input = call.input ?? {};
       const reason = validateInput(input, schemas.get(name));
       if (reason) return fail(`Invalid input: ${reason}`);
-      try { return await handlers[name](input); } catch (e) { return fail(`Tool error: ${e?.message ?? e}`); }
+      const bounded = enforceBounds(name, input);
+      if (bounded.error) return fail(`Invalid input: ${bounded.error}`);
+      try { return await handlers[name](bounded.input); } catch (e) { return fail(`Tool error: ${e?.message ?? e}`); }
     },
   };
 }

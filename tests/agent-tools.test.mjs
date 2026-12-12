@@ -48,8 +48,8 @@ test('there are exactly seven tools with strict schemas', () => {
 
 test('invalid input is rejected before anything runs', async () => {
   const bad = [
-    ['Bash', {}], ['Bash', { command: 5 }], ['Bash', { command: 'echo hi', extra: 1 }], ['Bash', { command: 'x', timeout_ms: 9_999_999 }],
-    ['Read', { file_path: 'a.txt', limit: 99999 }], ['Edit', { file_path: 'a.txt', old_string: '', new_string: 'x' }], ['Nope', {}],
+    ['Bash', {}], ['Bash', { command: 5 }], ['Bash', { command: 'echo hi', extra: 1 }], ['Bash', { command: 'x', timeout_ms: 0 }],
+    ['Read', { file_path: 'a.txt', offset: 0 }], ['Edit', { file_path: 'a.txt', old_string: '', new_string: 'x' }], ['Nope', {}],
   ];
   for (const [n, i] of bad) {
     const r = await run(n, i);
