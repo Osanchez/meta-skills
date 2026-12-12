@@ -22,6 +22,7 @@ import { registerScheduleRoutes } from './routes/schedules.mjs';
 import { registerRunRoutes } from './routes/runs.mjs';
 import { registerSettingsRoutes } from './routes/settings.mjs';
 import { registerSkillRoutes } from './routes/skills.mjs';
+import { registerProposalRoutes } from './routes/proposals.mjs';
 import { registerModRoutes } from './routes/mods.mjs';
 import { registerWorkflowRoutes } from './routes/workflows.mjs';
 import { registerInstallRoutes } from './routes/installs.mjs';
@@ -68,6 +69,7 @@ export function createApp(config = getConfig(), { supervisor = null } = {}) {
   registerRunRoutes(router, { sseHub });
   registerSettingsRoutes(router, { supervisor });
   registerSkillRoutes(router);
+  registerProposalRoutes(router, { sseHub });
   registerModRoutes(router);
   registerWorkflowRoutes(router);
   registerInstallRoutes(router);

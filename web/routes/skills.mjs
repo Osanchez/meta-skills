@@ -37,6 +37,12 @@ import { REPO_ROOT } from '../../lib/paths.mjs';
 import { readRegistry, checkSkill, updateSkill, ExternalSkillError } from '../../tooling/external-skills.mjs';
 import { extractFrontmatter } from '../../tooling/judge-skills.mjs';
 import { declaredRepos } from '../../tooling/installs-lib.mjs';
+import { getConfig } from '../../lib/config.mjs';
+import { skillRecords } from '../../lib/skill-usage.mjs';
+import { lifecycle, lifecyclePolicy, findReferencedBy } from '../../lib/skill-lifecycle.mjs';
+import { revisionsFor, reuseAfter } from '../../lib/skill-revisions.mjs';
+import { correctionsInSession } from '../../lib/corrections.mjs';
+import { partitionRealSessions } from '../../lib/session-provenance.mjs';
 
 const MAX_FILE_BYTES = 512 * 1024;
 const SKILL_SCORES_PATH = join(AI_SHARED_DIR, 'generated', 'skill-scores.json');
@@ -348,6 +354,65 @@ async function corpusStats() {
   return { total: listSkillNames().length, structureFull, withTest, measured };
 }
 
+/**
+ * Lifecycle state, revision history and recent correction counts for every skill, computed once per
+ * request. Every part is best-effort: a failure leaves that part null rather than failing the list.
+ * Read-only: lifecycle only PROPOSES (see routes/proposals.mjs); nothing here changes a skill.
+ */
+export async function lifecycleSignals(names, candidates, { now = new Date(), config = null, sessions = null } = {}) {
+  const cfg = config ?? getConfig();
+  const policy = lifecyclePolicy(cfg);
+  let all = sessions;
+  if (!all) { try { all = await loadFinalizedSessions(); } catch { all = null; } }
+  let records = new Map();
+  try { records = new Map((await skillRecords(all)).map((r) => [r.name, r])); } catch { /* leave empty */ }
+  const real = all ? partitionRealSessions(all).real : [];
+  const windowDays = cfg?.clustering?.heal?.windowDays ?? 30;
+  const cutoff = new Date(now).getTime() - windowDays * 86400000;
+  const recent = real.filter((s) => new Date(s.finalizedAt).getTime() >= cutoff);
+  const bodies = Object.fromEntries(names.map((n) => [n, readSkillMd(n)]));
+
+  const corrected = {}; // skill -> Set(sessionId)
+  const noTurnData = {};
+  for (const s of recent) {
+    if (!Array.isArray(s.turns) || !s.turns.length) {
+      for (const k of skillsUsedInSession(s)) noTurnData[k] = (noTurnData[k] ?? 0) + 1;
+      continue;
+    }
+    let found = [];
+    try { found = correctionsInSession(s, cfg, { skillNames: names }); } catch { found = []; }
+    for (const c of found) (corrected[c.skill] ??= new Set()).add(s.sessionId);
+  }
+
+  const out = {};
+  for (const name of names) {
+    const rec = records.get(name) ?? { status: null, trigger_count: 0, last_triggered_at: null };
+    const revisions = revisionsFor(name, candidates);
+    const reuse = reuseAfter(revisions, real);
+    const latest = revisions[revisions.length - 1] ?? null;
+    const latestReuse = reuse[reuse.length - 1] ?? null;
+    out[name] = {
+      lifecycle: all ? lifecycle(rec, {
+        now, policy,
+        lastRevisedAt: latest?.mergedAt ?? null,
+        referencedBy: findReferencedBy(name, bodies),
+      }) : null,
+      revisions: latest ? {
+        generation: latest.generation, of: latest.of, mergedAt: latest.mergedAt,
+        invocations: latestReuse?.invocations ?? 0, lastReuseAt: latestReuse?.lastReuseAt ?? null,
+      } : null,
+      corrections: all ? {
+        sessions: corrected[name]?.size ?? 0,
+        fired: recent.filter((s) => skillsUsedInSession(s).has(name)).length,
+        windowDays,
+        noTurnData: noTurnData[name] ?? 0,
+        reportOnly: cfg?.corrections?.createCandidates !== true,
+      } : null,
+    };
+  }
+  return out;
+}
+
 export function registerSkillRoutes(router) {
   /** The library, with ownership and the advisory evaluation for each skill. */
   router.get('/api/skills', async (req, res) => {
@@ -360,7 +425,9 @@ export function registerSkillRoutes(router) {
     const observed = await skillUsageSummary().catch(() => null);
     const registry = readRegistry();
     const candidates = listCandidates();
-    const skills = listSkillNames().map((name) => {
+    const names = listSkillNames();
+    const signals = await lifecycleSignals(names, candidates).catch(() => ({}));
+    const skills = names.map((name) => {
       const content = readSkillMd(name);
       const relDir = relative(REPO_ROOT, join(SKILLS_DIR, name));
       // `tests` feeds the rubric's `tested` criterion — without it the criterion scores 0 for every
@@ -388,6 +455,10 @@ export function registerSkillRoutes(router) {
         external: Object.hasOwn(registry, name) ? { repo: registry[name].source.repo, commit: registry[name].commit } : null,
         source: skillSource(name, content, registry, candidates),
         contributors: ownership.contributors ?? [],
+        // Derived and advisory; null when sessions cannot be read. Nothing here changes a skill.
+        lifecycle: signals[name]?.lifecycle ?? null,
+        revisionInfo: signals[name]?.revisions ?? null,
+        corrections: signals[name]?.corrections ?? null,
         ...skillTags(content),
       };
     });

@@ -16,6 +16,15 @@ import { frontmatterField, fmScalar } from './skills.mjs';
 import * as preAuthorModule from '../../lib/pre-author-gates.mjs';
 import { checkSkillName, skillNameRules } from '../../tooling/skill-name.mjs';
 import { resolveJob, describeRunner } from '../../lib/providers/registry.mjs';
+import { reviseModeFor } from '../../lib/author.mjs';
+
+/** Candidate plus the revision fields a reviewer needs: what it extends, what it absorbs, how it is authored. */
+export function withRevisionInfo(c) {
+  if (!c) return c;
+  let mode = null;
+  try { mode = reviseModeFor(c); } catch { mode = null; }
+  return { ...c, reviseTarget: c.reviseTarget ?? null, absorbs: c.absorbs ?? [], mode };
+}
 
 /** The provider that runs a job, from the registry: its id and a display label. */
 function runnerFor(job, config) {
@@ -108,7 +117,7 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     });
     const filtered = query.kind ? candidates.filter((c) => c.kind === query.kind) : candidates;
     sendJson(res, 200, {
-      candidates: filtered,
+      candidates: filtered.map(withRevisionInfo),
       scope: query.scope === 'active' ? 'active' : 'all',
       // So "the queue is empty" and "everything here is history" never look the same.
       totalIncludingHistory: listCandidates().length,
@@ -486,7 +495,7 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     const score = combinedScore(candidate.gateResult, readTier3Result(candidate.skillName));
     const { getConfig } = await import('../../lib/config.mjs');
     sendJson(res, 200, {
-      candidate, approval, rows, groups, ungrouped,
+      candidate: withRevisionInfo(candidate), approval, rows, groups, ungrouped,
       // Whether Approve also opens the PR, so the button can say what it is about to do.
       opensPrOnApprove: getConfig().delivery?.openPrOnApprove === true,
       skill: stagedSkillHeader(candidate),
