@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync, rmSync, statSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync, statSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describeSecrets, patchSecrets, SecretWriteError, ENV_PATH } from '../lib/secrets.mjs';
+import { fileURLToPath } from 'node:url';
+import { describeSecrets, loadManagedSecrets, patchSecrets, SecretWriteError, ENV_PATH } from '../lib/secrets.mjs';
 import { getConfig, resetConfigCache } from '../lib/config.mjs';
 import { summarizeUsage } from '../lib/usage.mjs';
 
@@ -117,6 +119,149 @@ test('a Claude Code login token (sk-ant-oat...) is refused and nothing is writte
     (e) => e instanceof SecretWriteError && /login token/i.test(e.message) && !e.message.includes('TESTONLY'));
   assert.equal(existsSync(ENV_PATH), false, 'no .env written');
   assert.equal(process.env.ANTHROPIC_API_KEY, undefined);
+});
+
+// ---- loading saved keys at server start ----
+
+test('loadManagedSecrets: in a container the file wins, elsewhere it only fills blanks', (t) => {
+  isolateEnv(t);
+  writeFileSync(ENV_PATH, 'GH_TOKEN=from-file\nGEMINI_API_KEY=also-file\nOPENROUTER_API_KEY=\nOTHER=x\n', { mode: 0o600 });
+  const start = { GH_TOKEN: 'from-env', GEMINI_API_KEY: ' ', OPENROUTER_API_KEY: 'kept' };
+
+  const host = { ...start };
+  assert.deepEqual(loadManagedSecrets({ env: host }).loaded, ['GEMINI_API_KEY']);
+  assert.deepEqual(host, { GH_TOKEN: 'from-env', GEMINI_API_KEY: 'also-file', OPENROUTER_API_KEY: 'kept' });
+
+  const container = { ...start, METASKILLS_IN_CONTAINER: '1' };
+  loadManagedSecrets({ env: container });
+  assert.equal(container.GH_TOKEN, 'from-file');
+  assert.equal('OPENROUTER_API_KEY' in container, false, 'a blank line means the key was cleared');
+  assert.equal('OTHER' in container, false, 'only managed keys are read');
+
+  const off = { ...start, METASKILLS_IN_CONTAINER: '0' };
+  loadManagedSecrets({ env: off });
+  assert.equal(off.GH_TOKEN, 'from-env');
+});
+
+test('in a container a cleared key stays cleared after a restart with the original environment', (t) => {
+  isolateEnv(t);
+  const prior = process.env.METASKILLS_IN_CONTAINER;
+  t.after(() => {
+    if (prior === undefined) delete process.env.METASKILLS_IN_CONTAINER; else process.env.METASKILLS_IN_CONTAINER = prior;
+  });
+  process.env.METASKILLS_IN_CONTAINER = '1';
+  const restart = () => {
+    process.env.GH_TOKEN = 'from-creation';
+    resetConfigCache();
+    getConfig();
+    loadManagedSecrets();
+  };
+
+  // With no line for the key, and then with repeated ones.
+  for (const [before, after] of [['PORT=1\n', 'PORT=1\n\nGH_TOKEN=\n'], ['GH_TOKEN=one\nPORT=1\nGH_TOKEN=two\n', 'GH_TOKEN=\nPORT=1\n']]) {
+    writeFileSync(ENV_PATH, before, { mode: 0o600 });
+    restart();
+    assert.ok(process.env.GH_TOKEN, 'set until it is cleared');
+    assert.equal(patchSecrets({ GH_TOKEN: null }).GH_TOKEN.configured, false);
+    assert.equal(readFileSync(ENV_PATH, 'utf8'), after);
+    restart();
+    assert.equal('GH_TOKEN' in process.env, false);
+    assert.equal(describeSecrets().GH_TOKEN.configured, false);
+    assert.notEqual(getConfig().delivery.ghToken, 'from-creation', 'the config cache was dropped too');
+  }
+
+  patchSecrets({ GH_TOKEN: 'again' });
+  restart();
+  assert.equal(process.env.GH_TOKEN, 'again', 'a new key replaces the blank line');
+});
+
+test('loadManagedSecrets updates process.env and the cached config', (t) => {
+  isolateEnv(t);
+  delete process.env.GH_TOKEN;
+  resetConfigCache();
+  getConfig();
+  writeFileSync(ENV_PATH, 'GH_TOKEN=tok-loaded\n', { mode: 0o600 });
+  loadManagedSecrets();
+  assert.equal(process.env.GH_TOKEN, 'tok-loaded');
+  assert.equal(getConfig().delivery.ghToken, 'tok-loaded');
+});
+
+test('loadManagedSecrets reads the file as Docker does: quotes, comments, export, the last line', (t) => {
+  isolateEnv(t);
+  writeFileSync(ENV_PATH, [
+    '# GH_TOKEN=commented-out', 'GH_TOKEN=first', 'export GH_TOKEN="last"  # note',
+    'GEMINI_API_KEY=a=b # note', 'OPENROUTER_API_KEY= # nothing here', '',
+  ].join('\r\n'), { mode: 0o600 });
+  const env = {};
+  loadManagedSecrets({ env });
+  assert.deepEqual(env, { GH_TOKEN: 'last', GEMINI_API_KEY: 'a=b' });
+});
+
+test('loadManagedSecrets ignores a login token, survives an unreadable file, and reports no value', (t) => {
+  isolateEnv(t);
+  t.after(() => rmSync(ENV_PATH, { recursive: true, force: true }));
+  writeFileSync(ENV_PATH, 'ANTHROPIC_API_KEY=sk-ant-oat01-TESTONLY\nGH_TOKEN=TESTONLY\n', { mode: 0o600 });
+  const env = {};
+  const r = loadManagedSecrets({ env });
+  assert.deepEqual(r, { loaded: ['GH_TOKEN'], ignored: ['ANTHROPIC_API_KEY'], error: null });
+  assert.equal(env.ANTHROPIC_API_KEY, undefined);
+
+  rmSync(ENV_PATH);
+  assert.deepEqual(loadManagedSecrets({ env: {} }), { loaded: [], ignored: [], error: null }, 'no file is normal');
+  mkdirSync(ENV_PATH);
+  assert.equal(loadManagedSecrets({ env: {} }).error, 'EISDIR');
+  rmSync(ENV_PATH, { recursive: true });
+});
+
+test('saving or clearing a key removes repeated lines, so an old value cannot return at a restart', (t) => {
+  isolateEnv(t);
+  writeFileSync(ENV_PATH, 'GH_TOKEN=one\nPORT=1\nGH_TOKEN=two\n', { mode: 0o600 });
+  patchSecrets({ GH_TOKEN: 'new' });
+  assert.equal(readFileSync(ENV_PATH, 'utf8'), 'GH_TOKEN=new\nPORT=1\n');
+  writeFileSync(ENV_PATH, 'GH_TOKEN=one\nPORT=1\nGH_TOKEN=two\n', { mode: 0o600 });
+  patchSecrets({ GH_TOKEN: null });
+  assert.equal(readFileSync(ENV_PATH, 'utf8'), 'PORT=1\n');
+});
+
+test('every value that is accepted reads back unchanged after a restart; the rest are refused by name only', (t) => {
+  isolateEnv(t);
+  const refused = [' ', '\t', '\n', '\r', '\u00a0', '"', "'", '`', '\\', '#', '\0', '\x1b', '\x7f'];
+  const ascii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+  const accepted = [...ascii.filter((c) => !refused.includes(c)), '\u00e9', '\u{1f511}'];
+  assert.equal(accepted.length, 95 - 6 + 2);
+  const roundTrip = (value) => {
+    patchSecrets({ GH_TOKEN: value });
+    const env = {};
+    assert.deepEqual(loadManagedSecrets({ env }).ignored, []);
+    assert.equal(env.GH_TOKEN, value);
+  };
+  for (const c of accepted) for (const value of [c, `${c}mid`, `mid${c}dle`, `mid${c}`]) roundTrip(value);
+  roundTrip(accepted.join(''));
+
+  const before = readFileSync(ENV_PATH, 'utf8');
+  for (const c of refused) {
+    for (const value of [`${c}TESTONLY`, `TEST${c}ONLY`, `TESTONLY${c}`]) {
+      assert.throws(() => patchSecrets({ GH_TOKEN: value }),
+        (e) => e instanceof SecretWriteError && e.message.includes('GH_TOKEN') && !/TEST|ONLY/.test(e.message), JSON.stringify(value));
+    }
+  }
+  assert.equal(readFileSync(ENV_PATH, 'utf8'), before, 'nothing written');
+});
+
+test('every cli verb uses the saved keys: a replaced key is replaced and a cleared one is gone', (t) => {
+  isolateEnv(t);
+  writeFileSync(ENV_PATH, 'GH_TOKEN=TESTONLYnew\nGEMINI_API_KEY=\nOPENROUTER_API_KEY=TESTONLY bad\n', { mode: 0o600 });
+  // Reports what the verb's process ends up with, without printing a value.
+  const probe = `data:text/javascript,${encodeURIComponent("process.on('exit', () => console.log('probe', "
+    + "process.env.GH_TOKEN === 'TESTONLYnew', 'GEMINI_API_KEY' in process.env));")}`;
+  const r = spawnSync(process.execPath, ['--import', probe, fileURLToPath(new URL('../cli.mjs', import.meta.url)), 'library:path'], {
+    encoding: 'utf8',
+    env: { ...process.env, METASKILLS_IN_CONTAINER: '1', GH_TOKEN: 'TESTONLYold', GEMINI_API_KEY: 'TESTONLYcleared' },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^probe true false$/m);
+  assert.match(r.stderr, /ignored the saved OPENROUTER_API_KEY/);
+  assert.equal((r.stdout + r.stderr).includes('TESTONLY'), false, 'names only');
 });
 
 // ---- usage meter ----

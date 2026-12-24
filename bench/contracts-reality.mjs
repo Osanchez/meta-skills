@@ -7,16 +7,15 @@
  * live corpus. --strict exits 1 on any `forbidden` verdict (a real run did the unsafe thing).
  */
 
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { SKILLS_DIR } from '../lib/paths.mjs';
+import { evalDir } from '../lib/skill-locator.mjs';
 import { loadFinalizedSessions } from '../lib/cluster.mjs';
+import { skillNames } from './lib/discover.mjs';
 import { contractReality } from './lib/contract-reality.mjs';
 
 const args = process.argv.slice(2);
 const sessions = await loadFinalizedSessions();
-const skills = readdirSync(SKILLS_DIR, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
-const rows = skills.map((s) => contractReality(sessions, join(SKILLS_DIR, s), s));
+const rows = skillNames(SKILLS_DIR).map((s) => contractReality(sessions, evalDir(s), s));
 
 if (args.includes('--json')) { console.log(JSON.stringify(rows, null, 2)); process.exit(0); }
 

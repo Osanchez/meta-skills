@@ -8,7 +8,7 @@ Turns the meta-skills loop from a *recommender* (detect a gap, point a human at 
 an *autonomous author* (draft/repair skills from what actually happens when agents work, human
 veto as the only manual step).
 
-**Status: fully built.** Capture → redact → cluster → author (Claude Code or Kiro CLI) → gate → review → approve
+**Status: fully built.** Capture → redact → cluster → author (a model API, or Claude Code or Codex on a Mac) → gate → review → approve
 → branch/PR, plus a local web UI (Dashboard / Skills / Evals / Review queue / Atlas / Schedules /
 Settings), a systemd unit, a podman-compose path, and a pluggable session-storage backend
 (sqlite by default, or a JSON file per session, or DynamoDB).

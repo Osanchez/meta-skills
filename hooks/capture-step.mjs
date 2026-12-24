@@ -5,13 +5,12 @@
  * Fire-and-forget contract: this script must NEVER throw uncaught, never block or alter the
  * tool call it's reacting to (PostToolUse can't undo the tool call anyway), and always exit 0.
  *
- * Capture is unconditional. There used to be a state/capture.enabled marker file gating this, but
- * installing the hook IS the opt-in — a second switch behind it only created a state where the
- * hooks were installed and silently recording nothing. To stop capturing, uninstall the hooks
- * (`npm run ms:capture:uninstall`).
+ * Records only sessions that started in a folder set to record in Settings, and never a run the hub
+ * itself started. To stop the hooks altogether, uninstall them (`npm run ms:capture:uninstall`).
  */
 
 async function main() {
+  if (process.env.METASKILLS_HUB_RUN || process.env.METASKILLS_EVAL_RUN) return;
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   if (!raw) return;
@@ -19,8 +18,8 @@ async function main() {
   const payload = JSON.parse(raw);
   if (payload.hook_event_name !== 'PostToolUse') return;
 
-  const { appendStepToSession } = await import('../lib/session.mjs');
-  appendStepToSession(payload);
+  const { hookMayRecord, appendStepToSession } = await import('../lib/session.mjs');
+  if (await hookMayRecord(payload)) appendStepToSession(payload);
 }
 
 main().catch(() => {

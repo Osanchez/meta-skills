@@ -16,7 +16,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, BENCH_RESULTS_DIR, SKILLS_DIR } from '../lib/paths.mjs';
+import { BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { DOMAIN_RE } from '../lib/roots.mjs';
+import { skillDir, skillRelDir } from '../lib/skill-locator.mjs';
 import { resolveRepoPath } from '../tooling/repo-path.mjs';
 import { discoverSkillTestsFor } from './lib/discover.mjs';
 import { specHash } from './lib/test-spec.mjs';
@@ -43,6 +45,20 @@ const CONDITIONS = ['noskill', 'skill'];
 export function resolveRepo(name) {
   const hit = resolveRepoPath(name);
   return hit && existsSync(join(hit.path, '.git')) ? hit.path : null;
+}
+
+/**
+ * Every folder of `repoPath` that holds the SOURCE of `skill`, for addSkillFreeWorktree's `hide`: an
+ * agent that finds one there has the skill in both arms. The `<domain>/skills/<skill>` folders are read
+ * from the commit the checkout is made of, not from the disk, so a skill moved but not yet committed,
+ * or present in two domains, is hidden wherever it really is.
+ */
+export function skillSourceDirs(repoPath, skill) {
+  const committed = sh('git', ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], { cwd: repoPath, maxBuffer: 256 * 1024 * 1024 })
+    .split('\0').map((p) => p.split('/'))
+    .filter(([domain, skills, name, file, ...rest]) => DOMAIN_RE.test(domain) && skills === 'skills' && name === skill && file === 'SKILL.md' && !rest.length)
+    .map((parts) => parts.slice(0, 3).join('/'));
+  return [...new Set([`.ai-shared/skills/${skill}`, skillRelDir(skill), ...committed])].filter(Boolean);
 }
 
 /**
@@ -179,19 +195,20 @@ async function main() {
   // The `agent` adapter; --harness names a provider (anthropic, gemini, openrouter) and overrides the
   // agent job's provider. The stamp on every run is that provider id.
   const config = getConfig();
-  const adapter = getHarness(flag('--harness', null), { config });
+  const adapter = getHarness(flag('--harness', null), { config, skipAgent });
   const harnessId = adapter.provider;
 
   // Step markers for a watching UI (see lib/tier3-progress.mjs). Silent at a terminal: they only
   // print when tier3-runner asks for the stream, so this file's own output is unchanged.
   emitProgress({ stage: 'preflight', detail: 'discovering the test, checking calibration and the harness' });
 
-  const skillDir = join(SKILLS_DIR, skill);
+  const packageDir = skillDir(skill);
+  if (!packageDir) throw new Error(`no such skill: ${skill}`);
   // Fingerprint the skill BEFORE the run, and stamp it on every verification. It is what lets a
   // later reader tell "measured" from "measured, then the skill was rewritten" — an unstamped
   // result can only be reported as unknown-vintage.
-  const skillSha = skillContentHash(skillDir);
-  const { specs, errors } = discoverSkillTestsFor(skillDir);
+  const skillSha = skillContentHash(packageDir);
+  const { specs, errors } = discoverSkillTestsFor(packageDir);
   if (errors.length) throw new Error(`test files do not parse:\n${errors.join('\n')}`);
   // Lift is measured on `kind: lift` tests only. A probe's baseline passes by design, so running
   // one here would report "no lift" from a test that had no room to improve.
@@ -208,7 +225,7 @@ async function main() {
   // without an instrument behind it. Advisory rather than blocking, per the standing "new checks
   // land advisory first" rule — but the verdict is stamped on every verification.json so a reader
   // downstream cannot mistake an uncalibrated result for a measured one.
-  const calibration = calibrateSpecInSkill(spec, skillDir);
+  const calibration = calibrateSpecInSkill(spec, packageDir);
   if (!calibration.calibrated) {
     console.log(`WARNING: ${skill}/${spec.name} is UNCALIBRATED — ${calibration.reasons.join('; ')}`);
     console.log('  Its lift will be reported as UNCALIBRATED, not as a number. '
@@ -275,7 +292,7 @@ async function main() {
         emitProgress({ stage: 'trial', step: 'worktree', ...at });
         const wts = {};
         for (const [repo, path] of Object.entries(repoPaths)) {
-          const wt = addSkillFreeWorktree(path, 'HEAD', { label: `${repo}-${cond}-${n}`, hide: [`.ai-shared/skills/${skill}`] });
+          const wt = addSkillFreeWorktree(path, 'HEAD', { label: `${repo}-${cond}-${n}`, hide: skillSourceDirs(path, skill) });
           cleanups.push(wt.cleanup); wts[repo] = wt.path;
         }
         // Per-worktree delivery hook of the adapter contract (a no-op for `agent`). Runs for the control arm too, where it ASSERTS the tree is skill-free.

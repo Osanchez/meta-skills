@@ -9,6 +9,9 @@ async function req(path, opts = {}) {
   return body;
 }
 
+/** Sent on `window` when what is recorded may have changed, so the header light asks again. */
+export const CAPTURE_CHANGED = 'metaskills:capture';
+
 export const api = {
   health: () => req('/api/health'),
   metricsSummary: (w = '30d') => req(`/api/metrics/summary?window=${w}`),
@@ -82,6 +85,10 @@ export const api = {
   resetRepoPath: (key) => req(`/api/repos/${encodeURIComponent(key)}?mode=reset`, { method: 'DELETE' }),
   addRepo: (key, path) => req('/api/repos', { method: 'POST', body: JSON.stringify({ key, path }) }),
   removeRepo: (key) => req(`/api/repos/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+  // Which folders record sessions, what was found in them, and a scan now ({ runId } to follow with run()).
+  capture: () => req('/api/capture'),
+  setRecording: (key, record) => req(`/api/capture/folders/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ record }) }),
+  captureScan: () => req('/api/capture/scan', { method: 'POST' }),
   // `scope: 'active'` drops terminal history (failed / rejected / superseded / merged) — what a
   // review QUEUE should show. Omit it to get everything, which is what the history view asks for.
   candidates: (status, scope) => {
@@ -95,6 +102,8 @@ export const api = {
   // fresh: ask each CLI again for its models and effort levels instead of using the cached lists.
   // The provider registry: labels, key presence, model lists, per-job defaults. Never a key value.
   providers: () => req('/api/providers'),
+  // The helper on this Mac: is it running, and is each program installed and signed in.
+  localRunner: () => req('/api/local-runner'),
   settings: (fresh = false) => req(`/api/settings${fresh ? '?fresh=1' : ''}`),
   versions: (fresh = false) => req(`/api/versions${fresh ? '?fresh=1' : ''}`),
   libraryRoot: () => req('/api/library-root'),
@@ -170,7 +179,13 @@ export const api = {
   proposals: (scope) => req(`/api/proposals${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`),
   acceptProposal: (id) => req(`/api/proposals/${encodeURIComponent(id)}/accept`, { method: 'POST', body: JSON.stringify({}) }),
   dismissProposal: (id, days) => req(`/api/proposals/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: JSON.stringify(days ? { days } : {}) }),
-  approve: (id) => req(`/api/candidates/${id}/approve`, { method: 'POST' }),
+  // `reviewHash` came with the draft the person read. The server refuses with a 409 when the draft is another one by now.
+  approve: (id, reviewHash) => req(`/api/candidates/${id}/approve`, { method: 'POST', body: JSON.stringify({ reviewHash }) }),
+  // Accepted only when the agent test is the one check still open; the reason is recorded.
+  approveWithoutAgentTest: (id, reason, reviewHash) =>
+    req(`/api/candidates/${id}/approve`, { method: 'POST', body: JSON.stringify({ withoutAgentTest: true, reason, reviewHash }) }),
+  // Where a new skill goes in a domain library. `catalogRow: null` goes back to the default README row.
+  setPlacement: (id, patch) => req(`/api/candidates/${id}/placement`, { method: 'PATCH', body: JSON.stringify(patch) }),
   // `reasonCode` is one of the fixed reasons from /api/rejections; it decides what happens to later
   // drafts of similar work. `note` is optional except for "other".
   reject: (id, reasonCode, note) => req(`/api/candidates/${id}/reject`, { method: 'POST', body: JSON.stringify({ reasonCode, note }) }),

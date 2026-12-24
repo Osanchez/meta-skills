@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 import { candidates, resolveRepoPath, brokenOverride, ALIASES, canonical } from './repo-path.mjs';
 import { workspaceRoot } from './workspace-root.mjs';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
 const KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -36,7 +36,7 @@ export function envKeyFor(key) {
 }
 
 /** repos.yaml keys with their declared `root:`, in file order. */
-export function registryRepos(root = REPO_ROOT) {
+export function registryRepos(root = SUPPORT_ROOT) {
   const out = [];
   const path = join(root, '.ai-shared/context/repos.yaml');
   if (!existsSync(path)) return out;
@@ -50,7 +50,7 @@ export function registryRepos(root = REPO_ROOT) {
   return out;
 }
 
-export function readAddedRepos(root = REPO_ROOT) {
+export function readAddedRepos(root = SUPPORT_ROOT) {
   try {
     const v = JSON.parse(readFileSync(addedPath(root), 'utf8'));
     return Array.isArray(v.repos) ? v.repos.filter((r) => r && KEY_RE.test(r.key) && typeof r.path === 'string') : [];
@@ -83,13 +83,13 @@ function homeSuggestions(key, declaredRoot, home) {
  * `source` names the file or rule the path came from; `override` is the path stored in the personal
  * env file for a registry repo, when there is one.
  */
-export function repoLocations({ root = REPO_ROOT, home = homedir(), env = process.env } = {}) {
+export function repoLocations({ root = SUPPORT_ROOT, home = homedir(), env = process.env } = {}) {
   const personal = readEnvFile(personalEnvPath(root));
   const out = [];
   for (const { key, declaredRoot } of registryRepos(root)) {
     const hit = key === 'devtools' && !personal[envKeyFor(key)] && !env[envKeyFor(key)]
       // This checkout is dev-tools itself, whatever root repos.yaml declares.
-      ? { path: root, source: 'this checkout' }
+      ? { path: root === SUPPORT_ROOT ? REPO_ROOT : root, source: 'this checkout' }
       : resolveRepoPath(key, { root, env });
     const base = { key, origin: 'registry', declaredRoot, override: personal[envKeyFor(key)] ?? null, envVar: envKeyFor(key) };
     // A path loaded into this process from the personal env file reads back as "env …"; name the file
@@ -162,7 +162,7 @@ export function checkRepoDir(raw, home = homedir()) {
  * Point a repo at `path`. A registry repo's location goes into the personal env file (and into this
  * process's environment, which repo-path reads first); an added repo's into repos.added.json.
  */
-export function setRepoPath(key, path, { root = REPO_ROOT, home = homedir(), env = process.env } = {}) {
+export function setRepoPath(key, path, { root = SUPPORT_ROOT, home = homedir(), env = process.env } = {}) {
   const abs = checkRepoDir(path, home);
   if (registryRepos(root).some((r) => r.key === key)) {
     writeEnvVar(personalEnvPath(root), envKeyFor(key), abs);
@@ -178,7 +178,7 @@ export function setRepoPath(key, path, { root = REPO_ROOT, home = homedir(), env
 }
 
 /** Drop a registry repo's personal override, so it resolves from the shared defaults again. */
-export function clearRepoPath(key, { root = REPO_ROOT, env = process.env } = {}) {
+export function clearRepoPath(key, { root = SUPPORT_ROOT, env = process.env } = {}) {
   if (!registryRepos(root).some((r) => r.key === key)) throw new RepoSettingsError(`no such registry repo: ${key}`, 404);
   writeEnvVar(personalEnvPath(root), envKeyFor(key), null);
   // Every alias's variable too: an override loaded under any of them would otherwise still win.
@@ -186,7 +186,7 @@ export function clearRepoPath(key, { root = REPO_ROOT, env = process.env } = {})
   return { key };
 }
 
-export function addRepo({ key, path }, { root = REPO_ROOT, home = homedir() } = {}) {
+export function addRepo({ key, path }, { root = SUPPORT_ROOT, home = homedir() } = {}) {
   const k = String(key ?? '').trim();
   if (!KEY_RE.test(k)) throw new RepoSettingsError('name: lowercase letters, digits, dot, dash or underscore, starting with a letter or digit');
   const taken = new Set(registryRepos(root).flatMap((r) => [r.key, canonical(r.key), ...(ALIASES[canonical(r.key)] || [])]));
@@ -198,26 +198,34 @@ export function addRepo({ key, path }, { root = REPO_ROOT, home = homedir() } = 
   return { key: k, path: abs, git: isGit(abs) };
 }
 
-export function removeRepo(key, { root = REPO_ROOT } = {}) {
+export function removeRepo(key, { root = SUPPORT_ROOT } = {}) {
   const added = readAddedRepos(root);
   if (!added.some((r) => r.key === key)) throw new RepoSettingsError(`${key} is not a repo you added (registry repos are reset, not removed)`, 404);
   writeAddedRepos(added.filter((r) => r.key !== key), root);
   return { key };
 }
 
+/** METASKILLS_REPOS_DIR as a real path, or null when it is unset or not a folder here. */
+function reposDir(env, home) {
+  try { return env.METASKILLS_REPOS_DIR ? checkRepoDir(env.METASKILLS_REPOS_DIR, home) : null; } catch { return null; }
+}
+
 /**
- * The folders inside `path`, for picking a folder. Confined to the home folder
- * (or the sandbox base folder): a picker has no reason to list the rest of the filesystem. Hidden folders are
- * skipped. With no path it starts at the home folder.
+ * The folders inside `path`, for picking a folder. Confined to the home folder (or the sandbox base
+ * folder) and METASKILLS_REPOS_DIR, the projects folder a container mounts: a picker has no reason to
+ * list the rest of the filesystem. `roots` names those folders as absolute paths, without repeats.
+ * Hidden folders are skipped. With no path it starts at the home folder.
  */
-export function browseDirs(path, { home = homedir(), root = REPO_ROOT, env = process.env } = {}) {
+export function browseDirs(path, { home = homedir(), root = SUPPORT_ROOT, env = process.env } = {}) {
   const realHome = realpathSync(home);
   const start = workspaceRoot({ root, env, home });
   const realRoot = realpathSync(start);
   const target = realpathSync(checkRepoDir(path || start, home));
-  const inside = (base) => target === base || target.startsWith(base + sep);
-  if (!inside(realHome) && !inside(realRoot)) throw new RepoSettingsError('browsing is limited to your home folder', 403);
-  const top = inside(realHome) ? realHome : realRoot;
+  const projects = reposDir(env, home);
+  const roots = [...new Set([realHome, realRoot, projects].filter(Boolean))];
+  const allowed = (dir) => roots.some((base) => dir === base || dir.startsWith(base + sep));
+  if (!allowed(target)) throw new RepoSettingsError(`browsing is limited to your home folder${projects ? ' and the projects folder' : ''}`, 403);
+  const up = dirname(target);
   const entries = [];
   for (const e of readdirSync(target, { withFileTypes: true })) {
     if (!e.isDirectory() || e.name.startsWith('.')) continue;
@@ -225,5 +233,5 @@ export function browseDirs(path, { home = homedir(), root = REPO_ROOT, env = pro
     entries.push({ name: e.name, path: p, git: isGit(p) });
   }
   entries.sort((a, b) => Number(b.git) - Number(a.git) || a.name.localeCompare(b.name));
-  return { path: target, parent: target === top ? null : dirname(target), home: realHome, root: realRoot, git: isGit(target), entries };
+  return { path: target, parent: up !== target && allowed(up) ? up : null, home: realHome, root: realRoot, roots, git: isGit(target), entries };
 }

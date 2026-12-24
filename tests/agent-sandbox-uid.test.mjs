@@ -1,15 +1,17 @@
 /**
  * agent-sandbox-uid.test.mjs — uid sandbox: exact command, fail closed, mode default, shared trial dirs,
- * no key in argv/output. Never switches uid (no root needed): spawn is stubbed.
+ * file owners proven in the state dir and on the key files, no key in argv/output. Never switches uid (no root needed): spawn is
+ * stubbed, so these tests cannot show how a real folder mount behaves.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, symlinkSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, statSync, symlinkSync, chmodSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSandbox, uidCommand, shareForAgent } from '../bench/agent/sandbox.mjs';
 import { createAgentAdapter } from '../bench/lib/eval-harness.mjs';
+import { APP_ROOT } from '../lib/paths.mjs';
 
 const UID_CFG = { evaluation: { sandbox: 'uid' } };
 const KEYS = { ANTHROPIC_API_KEY: 'sk-ant-SECRETA', GEMINI_API_KEY: 'AIzaSECRETG', OPENROUTER_API_KEY: 'sk-or-SECRETO' };
@@ -24,7 +26,12 @@ function fakeSpawn(calls) {
     return child;
   };
 }
-const okProbe = () => ({ status: 0, stdout: '', stderr: '' });
+const isCat = (args) => args.includes('cat');
+const isHead = (args) => args.includes('head');
+const denied = (args) => ({ status: 1, stdout: '', stderr: `cat: ${args.at(-1)}: Permission denied\n` });
+const headDenied = (args) => ({ status: 1, stderr: `head: cannot open '${args.at(-1)}' for reading: Permission denied\n` });
+/** A working uid switch on a mount that respects file owners. */
+const okProbe = (bin, args) => (isCat(args) ? denied(args) : isHead(args) ? headDenied(args) : { status: 0, stdout: '', stderr: '' });
 
 test('uid mode builds the exact setpriv command, with the server gid and umask 002', async () => {
   const calls = [];
@@ -67,6 +74,148 @@ test('fail closed: when setpriv errors, the command returns an error and nothing
 test('fail closed: an agent uid equal to the server uid is refused', () => {
   const sb = createSandbox({ config: UID_CFG, parentEnv: { PATH: '/usr/bin', METASKILLS_AGENT_UID: String(process.getuid()) }, serverGid: 1000, spawnSyncFn: okProbe });
   assert.match(sb.check().error, /own uid/);
+});
+
+/** check() in a fresh state dir, with `onCat` answering the owner probe; returns what was seen. */
+function probeWith(onCat, { missing = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-probe-'));
+  const seen = [];
+  const spawned = [];
+  try {
+    const sb = createSandbox({
+      config: UID_CFG, parentEnv: { PATH: '/usr/bin', ...KEYS }, serverGid: 1000, stateDir: missing ? join(dir, 'gone') : dir, keyFiles: [], spawnFn: fakeSpawn(spawned),
+      spawnSyncFn: (bin, args, opts) => {
+        if (!isCat(args)) return { status: 0, stdout: '', stderr: '' };
+        const file = args.at(-1);
+        seen.push({ bin, args, opts, file, mode: mode(file), text: readFileSync(file, 'utf8') });
+        return onCat(args, file);
+      },
+    });
+    const result = sb.check();
+    sb.check();
+    const run = sb.run('echo hi');
+    return { result, seen, spawned, run, left: readdirSync(dir) };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const UNSAFE = 'this folder mount ignores file owners, so the agent could read your keys; refusing to run';
+
+test('owner probe: a random 0600 file in the state dir is read as the agent uid, once, then deleted', () => {
+  const a = probeWith(denied);
+  const b = probeWith(denied);
+  assert.deepEqual(a.result, { ok: true, error: null });
+  assert.equal(a.seen.length, 1, 'probed once per sandbox');
+  const [p] = a.seen;
+  assert.equal(p.bin, 'setpriv');
+  assert.deepEqual(p.args, ['--reuid=2000', '--regid=1000', '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs', 'cat', p.file]);
+  assert.equal(p.mode, 0o600);
+  assert.ok(p.text.length >= 32);
+  assert.notEqual(p.text, b.seen[0].text);
+  assert.ok(!JSON.stringify([p.args, p.opts.env]).includes(p.text), 'the content is not handed to the agent');
+  for (const v of Object.values(KEYS)) assert.ok(!JSON.stringify(p.opts.env).includes(v));
+  assert.deepEqual(a.left, []);
+});
+
+test('owner probe: the default location is the configured state dir', () => {
+  let file;
+  createSandbox({ config: UID_CFG, parentEnv: { PATH: '/usr/bin' }, serverGid: 1000, spawnSyncFn: (bin, args) => { if (isCat(args)) file = args.at(-1); return okProbe(bin, args); } }).check();
+  assert.equal(join(file, '..'), process.env.METASKILLS_STATE_DIR);
+  assert.equal(existsSync(file), false);
+});
+
+test('owner probe: a readable file refuses every command, and the file is deleted', async () => {
+  const { result, spawned, run, left } = probeWith((args, file) => ({ status: 0, stdout: readFileSync(file, 'utf8'), stderr: '' }));
+  assert.deepEqual(result, { ok: false, error: `sandbox 'uid' unavailable: ${UNSAFE}` });
+  assert.equal((await run).sandboxError, result.error);
+  assert.equal(spawned.length, 0, 'nothing runs');
+  assert.deepEqual(left, []);
+});
+
+test('owner probe: fails closed and cleans up when the check cannot be made', () => {
+  for (const [name, onCat, o] of [
+    ['timeout', () => ({ error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), status: null })],
+    ['spawn throws', () => { throw new Error('boom'); }],
+    ['cat missing', () => ({ status: 127, stderr: 'setpriv: failed to execute cat: No such file or directory\n' })],
+    ['killed', () => ({ status: null, signal: 'SIGKILL', stderr: '' })],
+    ['other cat error', (args) => ({ status: 1, stderr: `cat: ${args.at(-1)}: No such file or directory\n` })],
+    ['setpriv denied', () => ({ status: 1, stderr: 'setpriv: failed to execute cat: Permission denied\n' })],
+    ['state dir missing', () => assert.fail('no file, no read'), { missing: true }],
+  ]) {
+    const { result, left } = probeWith(onCat, o);
+    assert.equal(result.ok, false, name);
+    assert.ok(result.error.includes(`${UNSAFE} (the check could not be made: `), `${name}: ${result.error}`);
+    assert.deepEqual(left, [], name);
+  }
+});
+
+/** check() with key files, `onHead` answering for each; the state-dir probe passes. */
+function keyProbe(opts, onHead, parentEnv = {}) {
+  const seen = [];
+  const spawned = [];
+  const sb = createSandbox({
+    config: UID_CFG, parentEnv: { PATH: '/usr/bin', ...KEYS, ...parentEnv }, serverGid: 1000, spawnFn: fakeSpawn(spawned), ...opts,
+    spawnSyncFn: (bin, args, o) => {
+      if (!isHead(args)) return okProbe(bin, args);
+      seen.push({ bin, args, opts: o, file: args.at(-1) });
+      return onHead(args);
+    },
+  });
+  return { sb, seen, spawned, result: sb.check() };
+}
+
+test('key files: each existing one is opened as the agent uid without reading it, a missing one is skipped', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-keys-'));
+  try {
+    const [a, b] = ['a.env', 'b.env'].map((n) => join(dir, n));
+    for (const f of [a, b]) writeFileSync(f, 'K=FAKECONTENT', { mode: 0o600 });
+    const { sb, seen, result } = keyProbe({ keyFiles: [a, join(dir, 'missing'), b] }, headDenied);
+    assert.deepEqual(result, { ok: true, error: null });
+    sb.check();
+    assert.deepEqual(seen.map((s) => s.file), [a, b], 'once each, missing skipped');
+    assert.equal(seen[0].bin, 'setpriv');
+    assert.deepEqual(seen[0].args, ['--reuid=2000', '--regid=1000', '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs', 'head', '-c', '0', a]);
+    assert.equal(seen[0].opts.stdio[1], 'ignore');
+    for (const v of Object.values(KEYS)) assert.ok(!JSON.stringify(seen[0].opts.env).includes(v));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('key files: one the agent can open, or that cannot be checked, refuses every command', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-keys-'));
+  try {
+    const [a, b] = ['a.env', 'b.env'].map((n) => join(dir, n));
+    for (const f of [a, b]) writeFileSync(f, 'K=FAKECONTENT', { mode: 0o600 });
+    for (const [name, answer] of [
+      ['readable', () => ({ status: 0, stderr: '' })],
+      ['timeout', () => ({ error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), status: null })],
+      ['spawn throws', () => { throw new Error('K=FAKECONTENT'); }],
+      ['head missing', () => ({ status: 127, stderr: 'setpriv: failed to execute head: No such file or directory\n' })],
+      ['setpriv denied', () => ({ status: 1, stderr: 'setpriv: failed to execute head: Permission denied\n' })],
+      ['gone during the check', () => ({ status: 1, stderr: `head: cannot open '${b}' for reading: No such file or directory\n` })],
+      ['other output', () => ({ status: 1, stderr: 'K=FAKECONTENT\n' })],
+    ]) {
+      // Only the second file is bad: every file counts, not just the first.
+      const { sb, spawned, result } = keyProbe({ keyFiles: [a, b] }, (args) => (args.at(-1) === b ? answer() : headDenied(args)));
+      assert.equal(result.ok, false, name);
+      assert.ok(result.error.startsWith(`sandbox 'uid' unavailable: ${UNSAFE} (`), `${name}: ${result.error}`);
+      assert.ok(result.error.includes(b), name);
+      assert.ok(!result.error.includes('FAKECONTENT'), name);
+      assert.equal((await sb.run('echo hi')).sandboxError, result.error);
+      assert.equal(spawned.length, 0, name);
+    }
+    const blocked = keyProbe({ keyFiles: [join(a, 'not-a-dir')] }, () => assert.fail('not reached'));
+    assert.match(blocked.result.error, /ENOTDIR/, 'only a missing file is skipped');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('key files: the default is METASKILLS_ENV_FILE from the parent env, plus the .env of the checkout', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ms-keys-'));
+  try {
+    const custom = join(dir, 'custom.env');
+    writeFileSync(custom, 'x', { mode: 0o600 });
+    const own = existsSync(join(APP_ROOT, '.env')) ? [join(APP_ROOT, '.env')] : [];
+    assert.deepEqual(keyProbe({}, headDenied, { METASKILLS_ENV_FILE: custom }).seen.map((s) => s.file), [custom, ...own]);
+    assert.deepEqual(keyProbe({}, headDenied, { METASKILLS_ENV_FILE: join(APP_ROOT, '.env') }).seen.map((s) => s.file), own, 'not twice');
+    assert.deepEqual(keyProbe({}, headDenied).seen.map((s) => s.file), own);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the mode default comes from METASKILLS_IN_CONTAINER (lib/config.mjs), and explicit config wins', async () => {

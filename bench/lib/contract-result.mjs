@@ -12,7 +12,9 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, BENCH_RESULTS_DIR } from '../../lib/paths.mjs';
+import { BENCH_RESULTS_DIR } from '../../lib/paths.mjs';
+import { LIVE_SKILLS_DIR } from '../../lib/roots.mjs';
+import { evalDir } from '../../lib/skill-locator.mjs';
 import { discoverContract } from './discover.mjs';
 import { contractHash } from './contract.mjs';
 import { scoreVerdict, groupOf } from '../../lib/skill-eval.mjs';
@@ -142,9 +144,9 @@ export function readContractResult(skill, opts = {}) {
   return headline ? { ...headline, headlineIsLegacy, byHarness } : null;
 }
 
-function readContractRoot(skill, root, { skillsDir = join(REPO_ROOT, '.ai-shared', 'skills'), skillSha = null } = {}, skipDirs = [], match = null) {
+function readContractRoot(skill, root, { skillsDir = LIVE_SKILLS_DIR, skillSha = null } = {}, skipDirs = [], match = null) {
   if (!existsSync(root)) return null;
-  const { contract } = discoverContract(join(skillsDir, skill));
+  const { contract } = discoverContract(evalDir(skill, skillsDir));
   const currentContractSha = contract ? contractHash(contract) : null;
 
   const cases = [];

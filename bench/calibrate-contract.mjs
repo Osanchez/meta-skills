@@ -9,13 +9,13 @@
 
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { SKILLS_DIR } from '../lib/paths.mjs';
+import { evalDir } from '../lib/skill-locator.mjs';
 import { parseContract, calibrateContract, contractHash } from './lib/contract.mjs';
 
 function main() {
   const [skill, ...rest] = process.argv.slice(2);
   if (!skill) { console.error('usage: calibrate-contract.mjs <skill> [--json]'); process.exit(2); }
-  const path = join(SKILLS_DIR, skill, 'eval-contract.md');
+  const path = join(evalDir(skill), 'eval-contract.md');
   if (!existsSync(path)) { console.error(`no contract: ${path}`); process.exit(2); }
 
   const { contract, errors } = parseContract(readFileSync(path, 'utf8'), { path });

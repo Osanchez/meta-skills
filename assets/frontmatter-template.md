@@ -7,6 +7,11 @@ description: |
 license: Apache-2.0
 compatibility: Designed for Claude Code and Agent Skills-compatible coding agents.
 metadata:
+  requires-env: "<KEY_NAME; OTHER_KEY (optional)>"
+  requires-services: "<Service (paid); Other Service (optional)>"
+  requires-mcp: "<server-name>"
+  requires-tools: "<command; other-command (optional)>"
+  credits: "<author>, <project> (<licence>), <https url>"
   skillport:
     repos:
       - <the repos.yaml keys this procedure works in, or `all` alone if it is not tied to one repo>

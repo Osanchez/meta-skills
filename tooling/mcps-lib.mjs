@@ -21,9 +21,9 @@ import { existsSync, readFileSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
-export const MCPS_SRC = join(REPO_ROOT, '.ai-shared/mcp');
+export const MCPS_SRC = join(SUPPORT_ROOT, '.ai-shared/mcp');
 const STATE_FILE = (root) => join(root, '.ai-shared/personal/mcp-installs.json');
 const NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 
@@ -183,14 +183,14 @@ function mark(state, harness, name, kind) {
 }
 
 /** Whether a person removed `name` from `harness` here — ai:setup leaves such a harness alone. */
-export function mcpRemovedByUser(harness, name, root = REPO_ROOT) {
+export function mcpRemovedByUser(harness, name, root = SUPPORT_ROOT) {
   return (readState(root).removed?.[harness] || []).includes(name);
 }
 
 // ─── Status, install, uninstall, update ─────────────────────────────────────────────────────────
 
 /** `state` per harness: installed | different | absent. */
-export async function mcpStatus(name, { home, src = MCPS_SRC, root = REPO_ROOT } = {}) {
+export async function mcpStatus(name, { home, src = MCPS_SRC, root = SUPPORT_ROOT } = {}) {
   const mcp = await readMcp(name, src);
   if (!mcp) throw new McpError(`no such MCP server: ${name}`, 404);
   const state = readState(root);
@@ -215,7 +215,7 @@ function pick(targets, status, fallback) {
   return status.targets.filter((t) => ids.includes(t.id));
 }
 
-export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT } = {}) {
+export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, root = SUPPORT_ROOT } = {}) {
   const mcp = await readMcp(name, src);
   const before = await mcpStatus(name, { home, src, root });
   const state = readState(root);
@@ -235,7 +235,7 @@ export async function installMcp(name, targets = 'all', { home, src = MCPS_SRC, 
   return { results, status: await mcpStatus(name, { home, src, root }) };
 }
 
-export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC, root = REPO_ROOT } = {}) {
+export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC, root = SUPPORT_ROOT } = {}) {
   const before = await mcpStatus(name, { home, src, root });
   const state = readState(root);
   const results = [];
@@ -257,7 +257,7 @@ export async function uninstallMcp(name, targets = 'all', { home, src = MCPS_SRC
  * Point registrations this module wrote at the manifest's current url. An entry somebody else wrote,
  * or one that already points at the right server, is left exactly as it is.
  */
-export async function updateMcps({ home, src = MCPS_SRC, root = REPO_ROOT, dryRun = false } = {}) {
+export async function updateMcps({ home, src = MCPS_SRC, root = SUPPORT_ROOT, dryRun = false } = {}) {
   const changes = [];
   const errors = [];
   for (const name of await canonicalMcps(src)) {

@@ -57,6 +57,24 @@ metadata:
 ---
 ```
 
+In a library that sorts skills by domain (`<domain>/skills/<name>/`), write `description` as one double-quoted
+line instead of a `|` block, and `repos` as `all`.
+
+## What the skill needs
+
+Declare what the procedure uses, with the keys that apply:
+
+```yaml
+metadata:
+  requires-env: "SERVICE_API_KEY; OTHER_API_KEY (optional)"
+  requires-services: "Service (paid); Other Service (paid, optional)"
+  requires-mcp: "server-name"
+  requires-tools: "ffmpeg; blender (optional)"
+```
+
+Names only, never values. Each key goes directly under `metadata:`, indented two spaces, as one double-quoted
+line, with items separated by `;`. Leave out a key with nothing to declare.
+
 ## Recommended body section order
 
 1. `## Purpose`

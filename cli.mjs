@@ -5,9 +5,12 @@
  */
 
 import { getConfig } from './lib/config.mjs';
-import { resolveJob, describeRunner } from './lib/providers/registry.mjs';
+import { describeRunner } from './lib/providers/registry.mjs';
+import { resolveRunner } from './lib/providers/runner.mjs';
 import { readNdjson } from './lib/store.mjs';
-import { DROPPED_LOG_PATH, LIBRARY_ROOT, APP_ROOT } from './lib/paths.mjs';
+import { DROPPED_LOG_PATH, LIBRARY_ROOT, SUPPORT_ROOT, APP_ROOT } from './lib/paths.mjs';
+import { ensureSupport } from './lib/library-support.mjs';
+import { loadManagedSecrets } from './lib/secrets.mjs';
 import { listSessions, currentBackendName } from './lib/session-store/index.mjs';
 import { usageReport } from './lib/skill-usage.mjs';
 import { contractCoverage } from './lib/contract-coverage.mjs';
@@ -69,7 +72,14 @@ async function cmdStatus() {
   const { captureStatus } = await import('./hooks/install-hooks.mjs');
   const config = getConfig();
   const capture = captureStatus();
-  console.log('capture:', capture.enabled ? 'hooks installed' : 'hooks NOT installed', `(${capture.settingsPath})`);
+  const { captureStatusReport } = await import('./lib/capture/scan.mjs');
+  const { folders, harnesses, lastScan } = await captureStatusReport();
+  const words = { ready: 'ready', absent: 'not found', pending: 'found, not supported yet', unreadable: 'cannot be read' };
+  console.log(`recording: ${folders.filter((f) => f.record).length} of ${folders.length} folder(s)`);
+  if (folders.some((f) => f.error)) console.log('  the recording settings cannot be read, so nothing is recorded');
+  console.log(`agents: ${harnesses.map((h) => `${h.label} ${words[h.state]}`).join(', ')}`);
+  console.log(`last scan: ${lastScan ? `${lastScan.at}, ${lastScan.recorded} session(s) recorded` : 'never'}`);
+  console.log(`Claude Code hooks (optional): ${capture.enabled ? 'installed' : 'not installed'} (${capture.settingsPath})`);
 
   console.log(`session storage backend: ${currentBackendName()}`);
   const finalizedCount = (await listSessions()).length;
@@ -79,7 +89,7 @@ async function cmdStatus() {
   console.log(`dropped entries: ${dropped.length}`);
 
   {
-    const job = resolveJob('author', config);
+    const job = resolveRunner('author', config);
     console.log(`authoring provider: ${describeRunner(job.provider, job.model).label}${job.model ? ` (${job.model})` : ''}`);
   }
 }
@@ -107,10 +117,23 @@ async function cmdCaptureUninstall(argv = []) {
 
 
 async function cmdIngest() {
+  const { acquireLock, LockHeldError } = await import('./lib/locks.mjs');
+  const { scanSessions } = await import('./lib/capture/scan.mjs');
   const { idleSweep } = await import('./lib/session.mjs');
-  const results = await idleSweep();
-  console.log(`idle sweep: ${results.length} session(s) processed`);
-  for (const r of results) console.log(`  ${r.sessionId}: ${r.finalized ? 'finalized' : r.reason}`);
+  let lock;
+  try { lock = acquireLock('capture-ingest'); } catch (err) {
+    if (!(err instanceof LockHeldError)) throw err;
+    console.error('the hub is already collecting sessions; try again in a few minutes');
+    process.exit(1);
+  }
+  try {
+    await scanSessions({ log: (line) => console.log(line) });
+    const results = await idleSweep();
+    console.log(`idle sweep: ${results.length} session(s) processed`);
+    for (const r of results) console.log(`  ${r.sessionId}: ${r.finalized ? 'finalized' : r.reason}`);
+  } finally {
+    lock.release();
+  }
 }
 
 async function cmdGate([skillDirArg, nameArg]) {
@@ -156,23 +179,44 @@ async function cmdRunJob([jobName]) {
 }
 
 async function cmdServe() {
+  // As process 1 in a container, node gets no default signal handling, so without these the hub is
+  // killed after the stop timeout. Installed before the build, which can take minutes on a first start.
+  const building = new AbortController();
+  let app = null;
+  let stopping = false;
+  const shutdown = (sig) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${sig}: stopping`);
+    building.abort();
+    if (!app) process.exit(0);
+    app.supervisor.stop();
+    app.server.close(() => process.exit(0));
+    // Requests in flight get a second to finish; an open event stream never would.
+    setTimeout(() => app.server.closeAllConnections(), 1000);
+    setTimeout(() => process.exit(0), 3000);
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
   // Keep the built UI current on every start, so running the service is the only step — no separate
   // `npm run ms:ui:build` after a pull. Best-effort: never blocks the server from starting.
   const { ensureFrontendBuilt } = await import('./web/ensure-built.mjs');
-  ensureFrontendBuilt();
-  // Capture on by default: a command center running next to a pipeline that is recording nothing
-  // is the worst of both worlds. Idempotent, opt-out-able, and it says what it did.
+  await ensureFrontendBuilt({ signal: building.signal });
+  // The Claude Code hooks are optional, and installed here only when capture.autoInstall is on.
   const { ensureInstalled } = await import('./hooks/install-hooks.mjs');
   try {
     const r = ensureInstalled({ log: (l) => console.log(l) });
     if (r.skipped === 'already installed') console.log('capture: hooks already installed');
-    else if (r.skipped) console.log(`capture: not installed — ${r.skipped}`);
+    else if (r.skipped && r.skipped !== 'disabled in config') console.log(`capture: hooks not installed — ${r.skipped}`);
   } catch (err) {
     // Never let a settings-file problem stop the server booting.
     console.error(`capture: could not verify hooks — ${err.message}`);
   }
   const { start } = await import('./web/server.mjs');
-  await start();
+  app = await start();
+  const { ingestOnStart } = await import('./lib/scheduler.mjs');
+  ingestOnStart().catch((err) => console.error(`capture: the scan at start failed (${err.code ?? err.name})`));
 }
 
 async function cmdDbSetup() {
@@ -203,22 +247,20 @@ async function cmdMerge([candidateId]) {
  * model. Advisory throughout, so this ALWAYS exits 0: it is a report to act on, not a gate.
  */
 async function cmdEval([nameArg]) {
-  const { readdirSync, existsSync } = await import('node:fs');
-  const { join } = await import('node:path');
   const { evaluateSkillDir, readTier3Result, MIN_COST_RUNS } = await import('./lib/skill-eval.mjs');
-  const { SKILLS_DIR } = await import('./lib/paths.mjs');
+  const { SKILLS_DIR, LIVE_SKILLS_DIR, LIBRARY_LAYOUT } = await import('./lib/paths.mjs');
+  const { listSkills } = await import('./lib/skill-locator.mjs');
 
-  const names = readdirSync(SKILLS_DIR, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(join(SKILLS_DIR, d.name, 'SKILL.md')))
-    .map((d) => d.name)
-    .filter((n) => !nameArg || n === nameArg);
+  const skills = listSkills().filter((s) => !nameArg || s.name === nameArg);
 
-  if (names.length === 0) {
-    console.error(nameArg ? `no skill named "${nameArg}" in ${SKILLS_DIR}` : `no skills in ${SKILLS_DIR}`);
+  if (skills.length === 0) {
+    const where = LIBRARY_LAYOUT === 'domain' && SKILLS_DIR === LIVE_SKILLS_DIR ? LIBRARY_ROOT : SKILLS_DIR;
+    console.error(nameArg ? `no skill named "${nameArg}" in ${where}` : `no skills in ${where}`);
     process.exit(1);
   }
 
-  const results = names.map((n) => evaluateSkillDir(join(SKILLS_DIR, n), n)).filter(Boolean);
+  const dirOf = new Map(skills.map((s) => [s.name, s.dir]));
+  const results = skills.map((s) => evaluateSkillDir(s.dir, s.name)).filter(Boolean);
 
   // Nearest neighbours are a CORPUS property, so they are computed over every skill and then read
   // for whichever ones are being reported. Computing them over a filtered set would tell a
@@ -237,8 +279,7 @@ async function cmdEval([nameArg]) {
   const { calibrationStatus } = await import('./bench/lib/calibrate.mjs');
   const { specHash } = await import('./bench/lib/test-spec.mjs');
   for (const r of results) {
-    const skillDir = join(SKILLS_DIR, r.name);
-    r.calibration = calibrationStatus(r.tests.specs, skillDir);
+    r.calibration = calibrationStatus(r.tests.specs, dirOf.get(r.name));
     // The lift experiment runs the first non-probe test, exactly as run-skill-test.mjs selects it;
     // matching that selection is what lets the stored result be compared against the current ruler.
     const liftSpec = r.tests.specs.find((s) => s.kind !== 'probe');
@@ -532,14 +573,60 @@ async function cmdBackfillTranscript(argv = []) {
   }
 }
 
-/** Print the skill library root (or the app root with --app), for scripts and skills to cd into. */
-function cmdLibraryPath() {
-  console.log(process.argv.includes('--app') ? APP_ROOT : LIBRARY_ROOT);
+/**
+ * Print the skill library root, for scripts and skills to cd into. `--app` prints the app root;
+ * `--support` prints the folder whose `.ai-shared/` holds the library's context, guides and probes.
+ */
+function cmdLibraryPath(argv = []) {
+  console.log(argv.includes('--app') ? APP_ROOT : argv.includes('--support') ? SUPPORT_ROOT : LIBRARY_ROOT);
+}
+
+/** Choose the skill library, as the Settings page does. Applies from the next start. */
+async function cmdLibrarySet(argv = []) {
+  const { setLibraryRoot, LibraryRootError } = await import('./lib/library-root.mjs');
+  const paths = argv.filter((a) => a !== '--init');
+  if (paths.length !== 1 || !paths[0].trim() || paths[0].startsWith('--')) {
+    console.error('Usage: node cli.mjs library:set <folder> [--init]');
+    process.exit(2);
+  }
+  try {
+    const out = setLibraryRoot(paths[0], { init: argv.includes('--init') });
+    const lib = out.envOverride || !out.next ? out.active : out.next;
+    console.log(`saved library: ${out.stored}`);
+    if (out.envOverride) console.log(`METASKILLS_LIBRARY_ROOT is set and wins over it: ${lib.path}`);
+    const domains = lib.domains.map((d) => `${d.name} ${d.skills}`).join(', ');
+    console.log(`${lib.skills} skill(s)${domains ? ` by domain: ${domains}` : ''}`);
+    for (const c of lib.clashes) console.log(`  CLASH: "${c.name}" is in ${c.domains.join(' and ')}`);
+    if (lib.supportDir) console.log(`contracts, tests and hub settings are kept in ${lib.supportDir}`);
+    if (out.restartRequired) console.log('restart the hub to use it');
+  } catch (err) {
+    if (!(err instanceof LibraryRootError)) throw err;
+    console.error(err.message);
+    process.exit(1);
+  }
+}
+
+/** Print a skill's folder, or with --evals the folder of its contract and tests. Starters are found too. */
+async function cmdSkillPath(argv = []) {
+  const { skillDir, builtinSkillDir, evalDirFor } = await import('./lib/skill-locator.mjs');
+  const names = argv.filter((a) => a !== '--evals');
+  if (names.length !== 1 || names[0].startsWith('--')) {
+    console.error('Usage: node cli.mjs skill:path <name> [--evals]');
+    process.exit(2);
+  }
+  const dir = skillDir(names[0]) ?? builtinSkillDir(names[0]);
+  if (!dir) {
+    console.error(`no skill named "${names[0]}" in ${LIBRARY_ROOT}`);
+    process.exit(1);
+  }
+  console.log(argv.includes('--evals') ? evalDirFor(dir) : dir);
 }
 
 const VERBS = {
   status: cmdStatus,
   'library:path': cmdLibraryPath,
+  'library:set': cmdLibrarySet,
+  'skill:path': cmdSkillPath,
   'sessions:backfill-transcript': cmdBackfillTranscript,
   'migrate:gate-ids': cmdMigrateGateIds,
   'capture:install': cmdCaptureInstall,
@@ -559,6 +646,16 @@ const VERBS = {
   contracts: cmdContracts,
 };
 
+/**
+ * A key saved or cleared in Settings lives in the .env file, and nothing else loads that file when a
+ * container restarts or when a verb runs through `docker exec`. Names only in the messages, never a value.
+ */
+function loadSavedKeys() {
+  const { error, ignored } = loadManagedSecrets();
+  if (error) console.error(`secrets: could not read the saved keys (${error})`);
+  for (const key of ignored) console.error(`secrets: ignored the saved ${key}, it is not a usable value`);
+}
+
 async function main() {
   const fn = VERBS[verb];
   if (!fn) {
@@ -566,6 +663,8 @@ async function main() {
     console.error(`Available verbs: ${Object.keys(VERBS).join(', ')}`);
     process.exit(1);
   }
+  loadSavedKeys(); // first, before anything reads a key
+  ensureSupport(); // a domain library's private folder; every verb may read from it
   await fn(args);
 }
 

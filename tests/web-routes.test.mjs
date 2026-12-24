@@ -89,7 +89,9 @@ test('GET /api/health reports readiness, not on/off switches', async (t) => {
   assert.equal(typeof body.sandbox, 'string', 'the sandbox mode is reported');
   assert.equal('prMode' in body.delivery, false, 'no delivery mode');
   assert.equal(typeof body.delivery.ghTokenConfigured, 'boolean');
-  assert.equal(typeof body.capture.enabled, 'boolean', 'capture = are the hooks installed');
+  assert.equal(body.capture.enabled, false, 'capture = a folder records and an agent can be read; neither is so here');
+  assert.deepEqual({ folders: body.capture.folders, agents: body.capture.agents, error: body.capture.error }, { folders: 0, agents: [], error: null });
+  assert.equal(typeof body.capture.hooks.installed, 'boolean', 'the optional hooks are reported apart from it');
 });
 
 test('GET /api/metrics/summary and /api/metrics/skills return real data, not stubs', async (t) => {
@@ -219,7 +221,7 @@ test('schedules: GET, PATCH an unknown job 404s, PATCH a known job persists', as
   const listed = await (await fetch(`${base}/api/schedules`)).json();
   assert.ok('capture-ingest' in listed.schedules);
 
-  const badPatch = await fetch(`${base}/api/schedules/not-a-job`, { method: 'PATCH', body: JSON.stringify({}) });
+  const badPatch = await fetch(`${base}/api/schedules/not-a-job`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
   assert.equal(badPatch.status, 404);
 });
 

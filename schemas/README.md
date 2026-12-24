@@ -10,23 +10,26 @@ is their schema, and which files make up one session?*
 | File | What it is |
 |---|---|
 | `sources.json` | Machine-readable index — per source: storage globs, the sibling files that make up one session (with roles), line format, hook-config location, and the adapter/importer that folds it. Point an export tool at this. |
-| `claude.md` | Claude Code — the default, live-hook-captured source. |
-| `kiro.md` | Kiro CLI — on-disk import via `lib/kiro/adapter.mjs`; hooks also available. |
-| `cursor.md` | Cursor — pending; documents what we know and what's still needed. |
+| `claude.md` | Claude Code: transcript scan, with live hooks as an optional extra. |
+| `codex.md` | Codex: transcript scan. |
+| `kiro.md` | Kiro CLI: on-disk import via `lib/kiro/import.mjs`. |
+| `cursor.md` | Cursor: pending; documents what we know and what's still needed. |
 
 ## How ingest works (the shared contract)
 
-Every source folds to the **same** Claude-shaped step payload the capture hooks emit:
+`lib/capture/registry.mjs` lists one adapter per agent and describes the interface. An adapter only
+translates its agent's files into plain events: user turns, agent prose, tool steps and subagent
+launches. `lib/capture/record.mjs` then does the rest the same way for every agent: order, redact,
+cut to length, verify, and the whole-record credential check. Only sessions that started in a
+registered project folder with recording switched on are stored.
 
-```
-{ session_id, cwd, tool_name, tool_input, tool_response }  ->  appendStepToSession  ->  finalizeSession
-```
+Tool names are mapped to their Claude equivalents (a shell command → `Bash`, MCP calls →
+`mcp__<server>__<tool>`) so classification treats every source alike. The stored record carries
+`source: "<id>"` for provenance.
 
-So redaction (`lib/redact.mjs`), the whole-record credential check, finalize, labelling, and
-context-resolve are one code path regardless of source. A source adapter's only job is the
-translation into that shape, mapping tool names to their Claude equivalents (e.g. `ExecuteCmd`→
-`Bash`, MCP calls → `mcp__<server>__<tool>`) so classification treats every source alike. The
-finalized record carries `source: "<name>"` (default `"claude"`) for provenance.
+Two paths differ, and both use the Claude hook payload with `appendStepToSession` and
+`finalizeSession` (`lib/session.mjs`): the optional Claude hooks, and the Kiro importer, which its
+adapter calls through `scan` with the same folder filter.
 
 ## How export would work
 
@@ -38,8 +41,7 @@ what it's carrying. **Never export raw** — run transcripts through `redactText
 
 ## Adding a source
 
-1. Capture a real session's files and drop a redacted example under a fixtures folder in the test tree.
-2. Write `<source>.md` here and add an entry to `sources.json`.
-3. Write `lib/<source>/adapter.mjs` folding its events into the shared payload shape, with a test
-   against the fixture.
-4. Wire the importer (or hooks) into `jobCaptureIngest`, tagging the record `source`.
+1. Get a real session to learn the format from. Never commit it: tests use invented fixtures.
+2. Write `<id>.md` here and add an entry to `sources.json`.
+3. Write `lib/capture/adapters/<id>.mjs`, exporting `adapter`, with a test against the fixture.
+4. Add its line to `lib/capture/registry.mjs`.

@@ -1,5 +1,5 @@
 /**
- * capture-autoinstall.test.mjs — capture is on by default, but never against the user's wishes.
+ * capture-autoinstall.test.mjs — the hooks are opt-in, and never installed against the user's wishes.
  *
  * DELIBERATELY does not exercise install() or uninstall(). Those write to the real
  * `~/.claude/settings.json`, which the test sandbox does not isolate (it isolates STATE_DIR only),
@@ -30,6 +30,8 @@ test('an explicit uninstall survives a restart — the service must not re-enabl
   // The marker uninstall() leaves behind. Without honouring it, restarting the command center would
   // immediately reinstall the hooks the user just removed, and an opt-out a restart reverses is not
   // an opt-out at all.
+  writeFileSync(CONFIG_OVERRIDE_PATH, JSON.stringify({ capture: { autoInstall: true } }));
+  resetConfigCache();
   writeFileSync(OPT_OUT_PATH, JSON.stringify({ at: '2026-01-01T00:00:00.000Z' }));
   const r = ensureInstalled();
   assert.match(r.skipped, /uninstalled explicitly/);
@@ -44,10 +46,10 @@ test('autoInstall: false in config disables it without needing an uninstall', (t
   assert.equal(r.skipped, 'disabled in config');
 });
 
-test('the config default ships capture ON', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { CONFIG_DEFAULT_PATH } = await import('../lib/paths.mjs');
-  const defaults = JSON.parse(readFileSync(CONFIG_DEFAULT_PATH, 'utf8'));
-  assert.equal(defaults.capture.autoInstall, true,
-    'capture is the foundation the pipeline sits on — off by default means a command center that records nothing');
+test('as shipped, starting the hub installs no hooks: the scanner records without them', (t) => {
+  t.after(cleanup);
+  resetConfigCache();
+  const settings = join(process.env.HOME, '.claude', 'settings.json'); // the suite's own home folder
+  assert.equal(ensureInstalled().skipped, 'disabled in config');
+  assert.equal(existsSync(settings), false);
 });

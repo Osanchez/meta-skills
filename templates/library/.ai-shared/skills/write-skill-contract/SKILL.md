@@ -10,7 +10,7 @@ description: |
   skill's commands changed, or when the user wants to add or fix a skill's contract. Triggers on
   "write a contract for this skill", "author an eval-contract", "this skill has no eval", "fill the
   contract gap", "scaffold a contract", "calibrate the contract", "eval suite is incomplete".
-  Needs a meta-skills checkout (the eval suite) and a skill library (.ai-shared/skills/<skill>/). Do
+  Needs a meta-skills checkout (the eval suite) and a skill in the active library. Do
   NOT use to author the SKILL.md itself — draft that from the hub's Skills page or by hand.
   Do NOT use for a regression probe — that is write-regression-probe. Do NOT use for the CONTENT
   validation of a file-making skill's output — that is the separate tests/<name>.example.md file.
@@ -38,8 +38,8 @@ Every skill in the library is evaluated on **two axes**. This skill authors the 
 2. **EFFECTIVENESS** — `tests/<name>.example.md`, only for a skill that writes files. A known-good
    example output the result is validated against. A separate axis, not tuned here.
 
-The template is `.ai-shared/guides/skill-contract-template.md` in the library (generated from
-`starterContract()` in the meta-skills checkout).
+The template is `$SUPPORT/.ai-shared/guides/skill-contract-template.md` (generated from
+`starterContract()` in the meta-skills checkout; Step 0 sets `$SUPPORT`).
 
 ## Step 0 — resolve paths
 
@@ -48,10 +48,14 @@ and use the variables in every later step:
 
 ```bash
 MS="${METASKILLS_HOME:-$HOME/meta-skills}"
-LIB="$(node "$MS/cli.mjs" library:path)"
+PKG="$(node "$MS/cli.mjs" skill:path <skill>)"             # its SKILL.md; fails if there is no such skill
+EVALS="$(node "$MS/cli.mjs" skill:path <skill> --evals)"   # its eval-contract.md and tests/
+SUPPORT="$(node "$MS/cli.mjs" library:path --support)"     # its .ai-shared/ holds guides and the classification
 ms() { npm --prefix "$MS" run --silent "$@"; }
-test -f "$LIB/.ai-shared/skills/<skill>/SKILL.md" || echo "no such skill in $LIB"
 ```
+
+`$EVALS` is often the same folder as `$PKG`. In a library that sorts skills by domain it is a private folder
+outside the repo: never put a contract or tests in `$PKG` there.
 
 ## Step 1 — get the REAL commands (never invent them)
 
@@ -71,8 +75,8 @@ Never take expected commands from a description or from `skill-classification.js
 
 ## Step 2 — scaffold
 
-`ms ms:contract:scaffold -- <skill>` writes an UNFILLED `eval-contract.md` from the template and
-prints the classification line to add if the skill is not yet in `skill-classification.json`
+`ms ms:contract:scaffold -- <skill>` writes an UNFILLED `$EVALS/eval-contract.md` from the template and
+prints the line to add if the skill is not yet in `$SUPPORT/.ai-shared/metaskills/skill-classification.json`
 (type/mutation are your reviewed judgement — action, plan, or preference; a file-maker is `action`).
 
 ## Step 3 — fill it in
@@ -125,13 +129,14 @@ to make it pass; fix the trace or the pattern.
 
 ## Step 5 — if the skill writes files, add the effectiveness validation
 
-Author a `tests/<name>.example.md` (a known-good example output, NOT a test) and calibrate it:
+Author `$EVALS/tests/<name>.example.md` (a known-good example output, NOT a test) and calibrate it:
 `ms ms:calibrate -- <skill> --test <case>`.
 
 ## Step 6 — confirm coverage
 
 `ms ms:contracts:check` must pass — every skill has a classification entry and a calibrated,
-non-scaffold contract. The hub's gates run the same check on every draft, so a skill cannot be
+non-scaffold contract. In a library that sorts skills by domain, a live skill with no contract is listed
+as UNMEASURED instead of failing. The hub's gates run the same check on every draft, so a skill cannot be
 approved unevaluated.
 
 ## The honest limit

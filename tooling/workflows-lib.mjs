@@ -11,10 +11,10 @@ import { existsSync } from 'fs';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
-export const WORKFLOWS_SRC = join(REPO_ROOT, '.ai-shared/workflows');
-export const WORKFLOW_INVENTORY_PATH = join(REPO_ROOT, '.ai-shared/generated/workflow-inventory.json');
+export const WORKFLOWS_SRC = join(SUPPORT_ROOT, '.ai-shared/workflows');
+export const WORKFLOW_INVENTORY_PATH = join(SUPPORT_ROOT, '.ai-shared/generated/workflow-inventory.json');
 export const KIRO_WORKFLOWS_DIR = '.kiro/workflows';
 export const WORKFLOW_PROVENANCE = '.ai-shared-source.json';
 
@@ -419,7 +419,7 @@ export async function validateWorkflowDir(srcDir = WORKFLOWS_SRC) {
   return { files, errors, warnings };
 }
 
-export async function buildWorkflowInventory(srcDir = WORKFLOWS_SRC, repoRoot = REPO_ROOT) {
+export async function buildWorkflowInventory(srcDir = WORKFLOWS_SRC, repoRoot = SUPPORT_ROOT) {
   const { files } = await listWorkflowFiles(srcDir);
   const workflows = [];
   for (const file of files) {

@@ -10,11 +10,11 @@ import { existsSync } from 'fs';
 import { join, relative, resolve, sep, posix } from 'path';
 import { fileURLToPath } from 'url';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
-export const MODS_SRC = join(REPO_ROOT, '.ai-shared/mods');
+export const MODS_SRC = join(SUPPORT_ROOT, '.ai-shared/mods');
 export const MARKETPLACE_PATH = join(REPO_ROOT, '.claude-plugin/marketplace.json');
-export const MOD_INVENTORY_PATH = join(REPO_ROOT, '.ai-shared/generated/mod-inventory.json');
+export const MOD_INVENTORY_PATH = join(SUPPORT_ROOT, '.ai-shared/generated/mod-inventory.json');
 // The plugin marketplace the library publishes its mods through. Set these for your own GitHub
 // repo; the defaults are neutral placeholders.
 export const MARKETPLACE_NAME = process.env.METASKILLS_MARKETPLACE_NAME || 'skill-library-mods';
@@ -155,7 +155,7 @@ async function readMeta(dir) {
 }
 
 /** The inventory entry for one mod. Paths are repo-relative so the file is machine-independent. */
-export async function describeMod(dir, name, repoRoot = REPO_ROOT) {
+export async function describeMod(dir, name, repoRoot = SUPPORT_ROOT) {
   const manifest = (await readJson(join(dir, '.claude-plugin', 'plugin.json'))).value || {};
   const meta = await readMeta(dir);
   const files = await listModFiles(dir);
@@ -183,7 +183,7 @@ export async function describeMod(dir, name, repoRoot = REPO_ROOT) {
   };
 }
 
-export async function buildModInventory(srcDir = MODS_SRC, repoRoot = REPO_ROOT) {
+export async function buildModInventory(srcDir = MODS_SRC, repoRoot = SUPPORT_ROOT) {
   const mods = [];
   for (const name of await canonicalModNames(srcDir)) mods.push(await describeMod(join(srcDir, name), name, repoRoot));
   return { schemaVersion: 1, mods };

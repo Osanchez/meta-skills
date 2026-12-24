@@ -47,8 +47,7 @@ export function registerExportRoutes(router, { skillsSrc = SKILLS_DIR } = {}) {
         // The first line names the skill and harness; the rest are the individual problems.
         const [headline, ...rest] = err.message.split('\n');
         const problems = rest.map((l) => l.replace(/^\s*-\s*/, '')).filter(Boolean);
-        const status = /^(unknown|no skill)/.test(headline) ? 400 : 422;
-        throw new HttpError(status, headline.replace(/:$/, ''), problems.length ? { problems } : null);
+        throw new HttpError(err.status, headline.replace(/:$/, ''), problems.length ? { problems } : null);
       }
       const body = await readFile(result.path);
       const file = basename(result.path);

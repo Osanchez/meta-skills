@@ -6,32 +6,38 @@
  * patchConfigOverride (whitelisted + validated), which resets the config cache, so the change
  * takes effect on the next request rather than at the next restart.
  *
- * Capture is not a setting at all any more: installing the hooks IS the opt-in, so this only
- * reports whether they are installed. Likewise there is no authoring or scheduler switch — a job
+ * Recording is not one of these settings: each folder has its own switch (routes/capture.mjs), and
+ * this only reports whether the optional hooks are installed. Likewise there is no authoring or scheduler switch — a job
  * runs iff its own schedule is enabled — and no delivery mode, since every skill takes the same
  * route (branch pushed during authoring, PR opened at review).
  */
 
 import { sendJson, readJsonBody } from '../http-util.mjs';
 import { getConfig, describeSettings, patchConfigOverride, ConfigWriteError, SETTABLE_SETTINGS } from '../../lib/config.mjs';
-import { captureStatus } from '../../hooks/install-hooks.mjs';
 import { recordAudit } from '../../lib/audit.mjs';
 import { describeSecrets, patchSecrets, SecretWriteError } from '../../lib/secrets.mjs';
 import { summarizeUsage } from '../../lib/usage.mjs';
 import { evaluationHarness } from '../../lib/config.mjs';
 import { PROVIDERS, EFFORT_LEVELS, modelsFor, resolveJob } from '../../lib/providers/registry.mjs';
+import { BLOCKED_MESSAGES, resolveRunner } from '../../lib/providers/runner.mjs';
 import { collectVersions } from '../../lib/versions.mjs';
 import { describeLibraryRoot, setLibraryRoot, LibraryRootError } from '../../lib/library-root.mjs';
+import { hooksInstalled } from './capture.mjs';
 
 
 async function payload(supervisor) {
   const config = getConfig();
+  const author = resolveRunner('author', config);
+  const agent = resolveRunner('agent', config);
   return {
     settings: describeSettings(config),
-    capture: { installed: captureStatus().enabled },
+    capture: { installed: hooksInstalled() }, // null = unknown, in a container
     provider: {
-      // The canonical registry id of the author job, never a stored legacy value like 'api'.
+      // The API setup: the canonical registry id of the author job, never a stored legacy value like
+      // 'api'. The program on this Mac does not change it.
       current: resolveJob('author', config).provider,
+      // What runs the author job now: that provider, or the program.
+      runner: { kind: author.kind, provider: author.provider },
       options: SETTABLE_SETTINGS['authoring.provider'].values,
     },
     harnesses: describeHarnesses(config),
@@ -41,7 +47,8 @@ async function payload(supervisor) {
     // The combined dollar cap across the API and Claude Code (budgets.totalMonthlyUsd); settable in the budgets card.
     budgetTotalMonthlyUsd: Number(config.budgets?.totalMonthlyUsd) || 0,
     // Evaluation uses the SAME harness selection as authoring — one Harness/Model/Effort card.
-    evaluation: { harness: evaluationHarness(config), inheritsAuthoring: true },
+    // `blocked` is why no skill test can run now, or null.
+    evaluation: { harness: evaluationHarness(config), inheritsAuthoring: true, blocked: agent.kind === 'blocked' ? BLOCKED_MESSAGES[agent.reason] : null },
     // Presence/expiry/last-4 only — describeSecrets never returns a value.
     secrets: describeSecrets(),
     // Configured vs actually looping: with the supervisor absent (tests constructing the app
@@ -82,17 +89,24 @@ export function registerSettingsRoutes(router, { supervisor } = {}) {
   /** What is installed and which version: this app, its runtime, every harness. */
   router.get('/api/versions', async (req, res, { query }) => sendJson(res, 200, await collectVersions({ fresh: query.fresh === '1' })));
 
-  /** The skill library: the git repo whose .ai-shared/ the hub reads and commits approved skills to.
-   *  Saved here, applied on the next start (every path derives from it). */
+  /** The skill library: the git repo the hub reads skills from and commits approved ones to, in either
+   *  layout. Saved here, applied on the next start (every path derives from it). A refusal carries a
+   *  `code` beside `error`, and `canCreate`, because the card offers a different way out for each. */
   router.get('/api/library-root', async (req, res) => sendJson(res, 200, describeLibraryRoot()));
   router.put('/api/library-root', async (req, res) => {
-    const body = await readJsonBody(req).catch(() => ({}));
+    const body = await readJsonBody(req);
+    const root = body?.root;
+    // Going back to the default is an explicit null, so a broken request can never clear the setting.
+    if (root !== null && (typeof root !== 'string' || !root.trim())) {
+      sendJson(res, 400, { error: 'expected { root }: a folder, or null for the default' });
+      return;
+    }
     try {
-      const out = setLibraryRoot(body?.root, { init: body?.init === true });
-      recordAudit('library-root-set', { root: out.stored, init: body?.init === true });
+      const out = setLibraryRoot(root, { init: body.init === true });
+      recordAudit('library-root-set', { root: out.stored, init: body.init === true });
       sendJson(res, 200, out);
     } catch (err) {
-      if (err instanceof LibraryRootError) { sendJson(res, err.status, { error: err.message }); return; }
+      if (err instanceof LibraryRootError) { sendJson(res, err.status, { error: err.message, code: err.code, canCreate: err.canCreate }); return; }
       throw err;
     }
   });

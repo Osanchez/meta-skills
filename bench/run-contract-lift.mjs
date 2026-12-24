@@ -31,12 +31,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { basename, join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { REPO_ROOT, BENCH_RESULTS_DIR, SKILLS_DIR } from '../lib/paths.mjs';
+import { REPO_ROOT, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { skillDir } from '../lib/skill-locator.mjs';
 import { discoverContract } from './lib/discover.mjs';
 import { calibrateContract, caseToProcedureSpec, contractHash } from './lib/contract.mjs';
 import { scoreTrajectory, normaliseTranscript } from './lib/trajectory.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
-import { resolveRepo, setupSkills, runAgent, formatSpend, runDirName } from './run-skill-test.mjs';
+import { resolveRepo, skillSourceDirs, setupSkills, runAgent, formatSpend, runDirName } from './run-skill-test.mjs';
 import { getHarness, DEFAULT_HARNESS, standInEnv, HarnessAuthError } from './lib/eval-harness.mjs';
 import { getConfig } from '../lib/config.mjs';
 import { confirmCost, AbortedError } from './lib/confirm-cost.mjs';
@@ -178,12 +179,13 @@ async function main() {
   // The `agent` adapter; --harness names a provider and overrides the agent job's provider. The stamp
   // on every run (and the results dir) is that provider id.
   const config = getConfig();
-  const adapter = getHarness(flag('--harness', null), { config });
+  const adapter = getHarness(flag('--harness', null), { config, skipAgent });
   const harnessId = adapter.provider;
 
   emitProgress({ stage: 'preflight', detail: 'reading the contract, checking its calibration' });
-  const skillDir = join(SKILLS_DIR, skill);
-  const { contract, errors } = discoverContract(skillDir);
+  const packageDir = skillDir(skill);
+  if (!packageDir) throw new Error(`no such skill: ${skill}`);
+  const { contract, errors } = discoverContract(packageDir);
   if (!contract) throw new Error(errors.length ? `the contract does not parse:\n${errors.join('\n')}` : `${skill} has no eval-contract.md`);
   const calibration = calibrateContract(contract);
   if (!calibration.calibrated) {
@@ -211,7 +213,7 @@ async function main() {
 
   await confirmCost({ label: `${skill} contract lift`, plannedTrials: trials.length, provider: harnessId, model: adapter.model, config, yes, confirmUnpriced: rest.includes('--confirm-unpriced'), skipAgent });
 
-  const skillSha = skillContentHash(skillDir);
+  const skillSha = skillContentHash(packageDir);
   const contractSha = contractHash(contract);
   const caseIds = [...new Set(trials.map((t) => `${skill}/${t.type === 'case' ? `contract:${t.group}` : `trigger:${t.group}`}`))];
   emitProgress({ stage: 'plan', kind: 'contract', harness: harnessId, conditions: CONDITIONS, runs, cases: caseIds, plannedTrials: trials.length, skipAgent, calibrated: calibration.calibrated });
@@ -246,7 +248,7 @@ async function main() {
         for (const [repo, path] of Object.entries(repoPaths)) {
           const isPrimary = repo === repos[0];
           const wt = addSkillFreeWorktree(path, 'HEAD', {
-            label: `${repo}-${trial.cond}-${trial.n}`, hide: [`.ai-shared/skills/${skill}`],
+            label: `${repo}-${trial.cond}-${trial.n}`, hide: skillSourceDirs(path, skill),
             beforeIsolate: isPrimary && trial.type === 'case' ? (p) => runSetup(trial.case.setup, p) : null,
           });
           trialCleanups.push(wt.cleanup); wts[repo] = wt.path;

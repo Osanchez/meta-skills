@@ -10,7 +10,7 @@ import { Card, Pill, Empty, Loading, ErrorNote, SectionTitle, Stat, Modal } from
 import { HealthStrip } from '../components/HealthStrip.jsx';
 import Markdown from '../components/Markdown.jsx';
 import SkillFiles from '../components/SkillFiles.jsx';
-import { CANDIDATE_TERMS, WORK_TYPE_TERMS, SOURCE_TERMS, DROP_TERMS } from '../reviewTerms.js';
+import { CANDIDATE_TERMS, WORK_TYPE_TERMS, sourceLabel, DROP_TERMS } from '../reviewTerms.js';
 import { GateSection, CheckRow } from '../components/GateBreakdown.jsx';
 import { ConfirmRunModal } from '../components/Tier3Run.jsx';
 import { prettyReply, parseStreamingReply } from '../replyText.js';
@@ -21,6 +21,8 @@ import { formatTimestamp } from '../time.js';
 import { CandidateChips, CanaryNote, candidateMode } from '../components/LibraryLifecycle.jsx';
 import { LibraryProposals } from '../components/LibraryProposals.jsx';
 import { ExploredRepos } from '../components/ExploredRepos.jsx';
+import { PlacementCard, WaiverModal } from '../components/Placement.jsx';
+import { DraftNeeds, NotAgentTestedBadge } from '../components/SkillFacts.jsx';
 
 const TONE = { awaiting_review: 'accent', approved: 'ok', rejected: 'bad', failed: 'bad', gated: 'warn', superseded: 'muted' };
 
@@ -45,6 +47,7 @@ function CandidateCard({ c, onOpen }) {
           </span>
         </div>
         <CandidateChips c={c} />
+        {c.approval?.withoutAgentTest ? <div className="mt-1"><Pill tone="warn" title={c.approval.reason}>approved without an agent test</Pill></div> : null}
         <div className="mt-2 text-sm text-muted">
           {g ? `Structure ${g.structureScore}/100 · free checks ${g.overallPass ? 'pass' : 'FAIL'}` : 'not checked yet'}
           <DuplicateNote gateResult={g} />
@@ -107,7 +110,7 @@ function GateFamily({ n, g, onRecheck, rechecking, children }) {
  * The STAGED draft, editable. Same browser as the Skills tab — the difference is the source and
  * that write callbacks are supplied here, because a draft is the thing under review.
  *
- * Writes reach the staged copy only. `.ai-shared/skills/` is the canonical source and is written by
+ * Writes reach the staged copy only. The library is the canonical source and is written by
  * the merge step after approval, so nothing typed here reaches the library without a human
  * approving it. The server re-checks every path against the same allowlist authoring uses; this UI
  * is a convenience, the allowlist is the boundary.
@@ -124,8 +127,10 @@ function GateFamily({ n, g, onRecheck, rechecking, children }) {
  * The agent and the editor never write at once: the chat waits while a file is open for editing,
  * and editing is paused while the agent works.
  */
-function WorkspaceTab({ candidate, onChanged }) {
-  const { data, loading, error, reload: reloadFiles } = useApi(() => api.candidateFiles(candidate.id), [candidate.id]);
+function WorkspaceTab({ candidate, version, onChanged, onReading }) {
+  // `version` is the review hash an approval is sent with. The files are read again whenever it changes,
+  // so what is shown here is never older than what would be approved.
+  const { data, loading, error, reload: reloadFiles } = useApi(() => api.candidateFiles(candidate.id), [candidate.id, version]);
   // Survives the reload a delete or save triggers, and makes "this file, in this draft" linkable.
   const [{ file: openPath, dir: selectedDir }, patchUrl] = useUrlStates({ file: '', dir: '' });
   const setOpenPath = (v) => patchUrl({ file: v || '' });
@@ -134,8 +139,10 @@ function WorkspaceTab({ candidate, onChanged }) {
   const [err, setErr] = useState('');
   const file = useApi(
     () => (openPath ? api.candidateFile(candidate.id, openPath).catch(() => ({ content: '' })) : Promise.resolve({ content: '' })),
-    [candidate.id, openPath],
+    [candidate.id, openPath, version],
   );
+  const reading = loading || file.loading;
+  useEffect(() => { onReading?.(reading); return () => onReading?.(false); }, [reading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── agent state ──
   const [history, setHistory] = useState([]); // {role, content, files?, undoId?, gates?, undone?}
@@ -191,7 +198,8 @@ function WorkspaceTab({ candidate, onChanged }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [liveFile?.path]);
 
-  if (loading) return <Loading label="Loading files…" />;
+  // Only the first time: a later read must not unmount an edit in progress.
+  if (loading && !data) return <Loading label="Loading files…" />;
   if (error) return <ErrorNote error={error} />;
 
   const save = async (path, content) => {
@@ -686,11 +694,24 @@ function QueuePager({ id, queue, onNavigate }) {
   );
 }
 
+/** What did not happen after an approval that itself went through, or null. */
+export function deliveryProblem(r) {
+  if (r.branchError) return `Approved, but the branch was not pushed: ${r.branchError}`;
+  if (r.prError) return `Approved and pushed, but the PR did not open: ${r.prError}. Use Open PR to try again.`;
+  return null;
+}
+
+/** Whether an approved draft of a domain library still has no commit. The server then delivers it again. */
+export const canRetryDelivery = (candidate, placement) => candidate.status === 'approved' && Boolean(placement) && !candidate.delivery?.commitSha;
+
 function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
   const { data, loading, error, reload: reloadOne } = useApi(() => api.candidate(id), [id]);
   const [busy, setBusy] = useState(null);
   const [err, setErr] = useState('');
   const [rejecting, setRejecting] = useState(false);
+  const [waiving, setWaiving] = useState(false);
+  const [unsaved, setUnsaved] = useState(false); // a folder or README row typed but not saved
+  const [reading, setReading] = useState(false); // the files on screen are being read again
   const [tier3Plan, setTier3Plan] = useState(null);
   const [tier3Msg, setTier3Msg] = useState('');
   // In the URL, not component state: deleting a file reloads the candidate, this component
@@ -700,7 +721,7 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
   // ← / → step through the queue, except while typing (a reject reason, a file edit, the chat).
   useEffect(() => {
     const onKey = (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (waiving || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const t = e.target;
       if (t?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t?.tagName)) return;
       const i = queue.indexOf(id);
@@ -710,7 +731,7 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [id, queue, onNavigate]);
+  }, [id, queue, onNavigate, waiving]);
 
   // Loading/error screens only on the FIRST load. A reload (after a save, an agent turn, a gate
   // re-run) keeps the page mounted with the previous data until the new data arrives — replacing
@@ -725,8 +746,27 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
 
   const act = async (label, fn) => {
     setBusy(label); setErr('');
-    try { await fn(); reloadOne(); reload?.(); } catch (e) { setErr(e.message); } finally { setBusy(null); }
+    try { await fn(); reloadOne(); reload?.(); } catch (e) { refused(e); } finally { setBusy(null); }
   };
+  // 409: the draft is not what this page shows. Show what it is now, and keep the reason on screen.
+  const refused = (e) => {
+    setErr(e.message);
+    if (e.status === 409) { reloadOne(); reload?.(); }
+  };
+
+  // The approval stands whatever happens to the branch, so the page is read again either way.
+  const afterApproval = (r) => {
+    const problem = deliveryProblem(r);
+    if (!problem) return;
+    reloadOne(); reload?.();
+    throw new Error(problem);
+  };
+  const approve = () => act('approve', async () => afterApproval(await api.approve(c.id, data.reviewHash)));
+  const waivable = (a?.checks ?? []).some((k) => k.waivable);
+  const retry = canRetryDelivery(c, data.placement);
+  const approved = c.status === 'approved';
+  const waived = c.approval?.withoutAgentTest === true;
+  const measured = (a?.checks ?? []).some((k) => k.id === 'tier3' && k.pass);
 
   const askTier3 = async () => {
     setBusy('tier3'); setErr(''); setTier3Msg('');
@@ -762,25 +802,47 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
         <div className="flex flex-col items-end gap-1.5">
           <div className="flex flex-wrap justify-end gap-2">
             <button className="btn btn-lg btn-danger" disabled={busy} onClick={() => setRejecting((v) => !v)}>Reject</button>
-            <button className="btn btn-lg btn-primary" disabled={busy || !a?.canApprove}
-              title={a?.canApprove ? (data.opensPrOnApprove ? 'Approve this skill and open its pull request (Settings > GitHub)' : 'Approve this skill. Its branch is pushed; open the PR when ready.') : (a?.reasons ?? []).join('\n')}
-              onClick={() => act('approve', async () => {
-                const r = await api.approve(c.id);
-                // Approval stands either way; what did not happen after it is said, not swallowed.
-                if (r.branchError) throw new Error(`Approved, but the branch was not pushed: ${r.branchError}`);
-                if (r.prError) throw new Error(`Approved and pushed, but the PR did not open: ${r.prError}. Use Open PR to try again.`);
-              })}>
+            {waivable ? (
+              <button className="btn btn-lg" disabled={busy || unsaved || reading} onClick={() => setWaiving(true)}
+                title="Asks for a reason first. Everything except the agent test has passed.">
+                Approve without an agent test…
+              </button>
+            ) : null}
+            {retry ? (
+              <button className="btn btn-lg btn-primary" disabled={busy} onClick={approve} title="The approval is recorded, but no branch was made. This tries again with the same files.">
+                {busy === 'approve' ? 'trying…' : 'Try the branch again'}
+              </button>
+            ) : <button className="btn btn-lg btn-primary" disabled={busy || unsaved || reading || !a?.canApprove}
+              title={unsaved ? 'Save or undo your change under "Where it goes" first.' : a?.canApprove ? (data.opensPrOnApprove ? 'Approve this skill and open its pull request (Settings > GitHub)' : 'Approve this skill. Its branch is pushed; open the PR when ready.') : (a?.reasons ?? []).join('\n')}
+              onClick={approve}>
               {busy === 'approve' ? 'approving…' : data.opensPrOnApprove ? 'Approve & open PR' : 'Approve'}
-            </button>
-            {c.status === 'approved' && !c.delivery?.prUrl && (
+            </button>}
+            {approved && !retry && !c.delivery?.prUrl && (
               <button className="btn btn-lg btn-primary" disabled={busy} onClick={() => act('pr', () => api.openPr(c.id))}>
                 {busy === 'pr' ? 'opening…' : 'Open PR'}
               </button>
             )}
           </div>
-          {!a?.canApprove && (
-            <p className="max-w-md text-right text-[11px] text-warn">You can't approve yet: {(a?.reasons ?? ['unknown'])[0]}</p>
-          )}
+          {retry ? <p className="max-w-md text-right text-[11px] text-warn">Approved, but its branch was not made yet.</p>
+            : !a?.canApprove && !approved ? (
+              <p className="max-w-md text-right text-[11px] text-warn">{waivable
+                ? 'No agent has tried this skill yet. Run its tests below, or approve without one and say why.'
+                : `You can't approve yet: ${(a?.reasons ?? ['unknown'])[0]}`}</p>
+            ) : null}
+          {unsaved && (a?.canApprove || waivable) ? <p className="max-w-md text-right text-[11px] text-warn">Save or undo your change under &ldquo;Where it goes&rdquo; first.</p> : null}
+          {waiving ? (
+            <WaiverModal skillName={c.skillName} opensPr={data.opensPrOnApprove} onClose={() => setWaiving(false)}
+              onApprove={async (reason) => {
+                let r;
+                try { r = await api.approveWithoutAgentTest(c.id, reason, data.reviewHash); } catch (e) {
+                  if (e.status !== 409) throw e; // the dialog shows it, and the reason can be corrected
+                  setWaiving(false); refused(e);
+                  return;
+                }
+                setWaiving(false);
+                act('approve', () => afterApproval(r));
+              }} />
+          ) : null}
           {rejecting ? (
             <RejectModal skillName={c.skillName} onClose={() => setRejecting(false)}
               onReject={async (reasonCode, note) => {
@@ -799,10 +861,11 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
       {/* The same header the Skills page gives a live skill, read from the STAGED SKILL.md — what
           would ship if approved. */}
       <Card>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate font-display text-2xl font-semibold text-ink">{c.skillName}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 className="min-w-0 break-words font-display text-2xl font-semibold text-ink">{c.skillName}</h2>
             <Pill tone={TONE[c.status] || 'muted'}>{c.status.replace(/_/g, ' ')}</Pill>
+            <NotAgentTestedBadge show={waived && !measured} />
           </div>
           <span className="flex shrink-0 flex-wrap items-center justify-end gap-2 text-xs text-muted">
             <CandidateChips c={c} />
@@ -828,6 +891,14 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
           </div>
         </div>
       </Card>
+
+      {data.placement ? (
+        <PlacementCard id={c.id} placement={data.placement} editable={c.status === 'awaiting_review'}
+          check={(a?.checks ?? []).find((k) => k.id === 'library-rules')} row={rows.find((r) => r.id === 'library-rules')}
+          onSaved={reloadOne} onUnsaved={setUnsaved} />
+      ) : null}
+
+      <DraftNeeds id={c.id} version={data} check={rows.find((r) => r.id === 'requires')} />
 
       {candidateMode(c) === 'correction' ? (
         <Card>
@@ -860,10 +931,10 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
       {/* A BANNER, not a card. The old "approval standard" card restated four things the gate cards
           below already say; only "is it awaiting review" and "have gates run" were unique, and both
           are trivial. What a reviewer needs here is the verdict and what is outstanding. */}
-      <div className={`rounded-lg border p-3 ${a?.canApprove ? 'border-ok/40 bg-ok-soft' : 'border-warn/40 bg-warn-soft'}`}>
+      <div className={`rounded-lg border p-3 ${a?.canApprove || approved ? 'border-ok/40 bg-ok-soft' : 'border-warn/40 bg-warn-soft'}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <strong className={a?.canApprove ? 'text-ok' : 'text-warn'}>
-            {a?.canApprove ? 'Ready to approve' : `Not ready to approve: ${(a?.checks ?? []).filter((k) => !k.pass).length} still open`}
+          <strong className={a?.canApprove || approved ? 'text-ok' : 'text-warn'}>
+            {approved ? (waived ? 'Approved without an agent test' : 'Approved') : a?.canApprove ? 'Ready to approve' : `Not ready to approve: ${(a?.checks ?? []).filter((k) => !k.pass).length} still open`}
           </strong>
           <span className="text-[11px] text-muted">
             {/* One weighted number across every gate. Structure gate alone said 100/100 for skills with no
@@ -876,11 +947,13 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
             <span className="ml-2">{failCount} check(s) failing</span>
           </span>
         </div>
-        {!a?.canApprove && (
+        {waived ? <p className="mt-1 break-words text-xs text-muted">Reason: {c.approval.reason}</p> : null}
+        {!a?.canApprove && !approved && (
           <ul className="mt-1.5 space-y-0.5">
             {(a?.checks ?? []).filter((k) => !k.pass).map((k) => (
               <li key={k.id} className="text-xs text-muted">
                 · {k.label}
+                {k.id === 'placement' ? <span> — {k.detail}</span> : null}
                 {/* A Tier 3 run whose agents errored says why, instead of reading as "never run". */}
                 {k.id === 'tier3' && /agent runs failed/.test(k.detail || '') ? <span className="text-bad"> — {k.detail}</span> : null}
               </li>
@@ -917,7 +990,7 @@ function CandidateDetail({ id, onClose, reload, queue = [], onNavigate }) {
       </div>
 
       {view === 'workspace' ? (
-        <WorkspaceTab candidate={c} onChanged={() => { reloadOne(); reload?.(); }} />
+        <WorkspaceTab candidate={c} version={data.reviewHash} onReading={setReading} onChanged={() => { reloadOne(); reload?.(); }} />
       ) : !g ? <Card><Empty>The checks have not run on this draft yet.</Empty></Card> : (
         <>
           {(data.groups ?? []).map((grp, gi) => (
@@ -1054,10 +1127,10 @@ function EvalRunBadge({ evalRun }) {
   return <span title={`A test run by this app, left out when grouping work and when looking for missing skills. ${how}`}><Pill tone="warn">eval run</Pill></span>;
 }
 
-// Provenance chip — shown only for non-Claude sources (Claude is the default and stays unlabeled).
+// Provenance chip: the agent the session was made with.
 function SourceBadge({ source }) {
-  if (!source || source === 'claude') return null;
-  return <span title={`Source: ${SOURCE_TERMS[source] || 'Imported from an agent other than Claude Code.'}`}><Pill tone="accent">{source}</Pill></span>;
+  if (!source) return null;
+  return <Pill title={`Recorded from ${sourceLabel(source)}.`}>{sourceLabel(source)}</Pill>;
 }
 
 /**
@@ -1918,7 +1991,8 @@ export default function Review() {
   // so the "your skill is ready for review" prompt after authoring can land the user directly on it.
   const [params, setParams] = useSearchParams();
   const openId = params.get('candidate');
-  if (loading) return <Loading label="Loading review queue…" />;
+  // A reload keeps the page: the open draft holds typed text, and the message its last action left.
+  if (loading && !data) return <Loading label="Loading review queue…" />;
   if (error) return <ErrorNote error={error} />;
   const cands = data?.candidates || [];
   const hiddenHistory = Math.max(0, (data?.totalIncludingHistory ?? cands.length) - cands.length);

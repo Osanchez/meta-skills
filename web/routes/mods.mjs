@@ -6,12 +6,12 @@
  * edit made here.
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
 import { MODS_DIR, listModNames, readMod, readMarketplace, installCommand, MARKETPLACE_NAME, MARKETPLACE_REPO } from '../../lib/mod-scan.mjs';
 import { resolveWithin } from '../../lib/safe-path.mjs';
 import { skillOwnership } from '../../lib/skill-ownership.mjs';
 import { SKILLS_DIR } from '../../lib/paths.mjs';
+import { skillDir } from '../../lib/skill-locator.mjs';
 import { sendJson, HttpError } from '../http-util.mjs';
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -28,7 +28,7 @@ function summary(mod, marketplace, skillsDir) {
     ...rest,
     ...ownerOf(mod),
     fileCount: files.length,
-    companionSkillExists: mod.companionSkill ? existsSync(join(skillsDir, mod.companionSkill, 'SKILL.md')) : null,
+    companionSkillExists: mod.companionSkill ? skillDir(mod.companionSkill, skillsDir) !== null : null,
     inMarketplace: marketplace.plugins.includes(mod.name),
     installCommand: installCommand(mod.name),
   };

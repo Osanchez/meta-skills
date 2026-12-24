@@ -26,12 +26,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, cpSync, symlinkSync, rmSync, mkdtempSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { REPO_ROOT, BENCH_DIR, SKILLS_DIR } from '../../lib/paths.mjs';
+import { REPO_ROOT, BENCH_DIR } from '../../lib/paths.mjs';
+import { skillDir } from '../../lib/skill-locator.mjs';
 import { parseClaudeUsage } from '../../lib/skill-eval-log.mjs';
 import { packageCopyFilter } from '../../tooling/skill-package.mjs';
 import { getConfig } from '../../lib/config.mjs';
 import { isUidSandbox, shareForAgent } from '../agent/sandbox.mjs';
 import { PROVIDERS, DEFAULT_PROVIDER, canonicalProviderId, resolveJob } from '../../lib/providers/registry.mjs';
+import { resolveRunner, RunnerBlockedError } from '../../lib/providers/runner.mjs';
 
 /** The provider ids a run can be stamped with (`harness: <provider id>`). */
 export const HARNESSES = Object.keys(PROVIDERS);
@@ -59,8 +61,6 @@ export class IsolationError extends Error {
     this.name = 'IsolationError';
   }
 }
-
-const SKILLS_SRC = SKILLS_DIR; // METASKILLS_SKILLS_DIR-aware (see lib/paths.mjs)
 
 function tempDir(label) {
   return mkdtempSync(join(tmpdir(), `app-evalharness-${label}-`));
@@ -449,7 +449,12 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
       mkdirSync(skillsDir, { recursive: true });
       // The PACKAGE, as installed in real use — never tests/ or eval-contract.md, which hold the grader's
       // answers. A whole-folder copy handed the skill arm its own known-good fixtures and expected commands.
-      for (const name of skillSet(skillName)) cpSync(join(SKILLS_SRC, name), join(skillsDir, name), { recursive: true, filter: packageCopyFilter(join(SKILLS_SRC, name)) });
+      // skillDir honours METASKILLS_SKILLS_DIR, so a staged run installs the staged copy.
+      for (const name of skillSet(skillName)) {
+        const src = skillDir(name);
+        if (!src) throw new IsolationError(`  no such skill: ${name}`);
+        cpSync(src, join(skillsDir, name), { recursive: true, filter: packageCopyFilter(src) });
+      }
       const installed = installedIn(skillsDir);
       assertExactly(installed, skillName, skillsDir);
       const home = perRunHome(join(root, 'home'));
@@ -494,6 +499,9 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
       // (per-run HOME, git push-block, stand-ins) rides on top. Tool processes get no secret at all.
       const childEnv = { ...scopeSecrets(baseEnv, [keyEnvFor(prov)]), ...env };
       delete childEnv.BENCH_AGENT_SKILLS_DIR;
+      // run.mjs checks the setting as it starts. This run was allowed when it began, so its later trials
+      // keep that answer even if the box is checked meanwhile. An adapter that was not allowed pins nothing.
+      if (resolveRunner('agent', config).kind === 'api') childEnv.METASKILLS_LOCAL_RUNNER = '0';
       // uid mode: the agent user shares this process's gid. Re-share just before it runs, so anything the
       // runner created since (a case's setup, stand-ins) is group-readable too. Fails loudly, never half-shared.
       if (isUidSandbox(config)) {
@@ -554,6 +562,8 @@ export function createAgentAdapter({ provider = null, model = null, effort = nul
 /**
  * The `agent` adapter. `id` is undefined / 'agent' (provider from BENCH_PROVIDER or the agent job) or a
  * provider id (a runner's --harness override). The retired Claude Code and Kiro adapters are refused.
+ * So is every run while the program on this Mac is selected, --harness or not: the loop needs an API.
+ * `opts.skipAgent` (a --skip-agent plumbing run) makes no model call, so it is let through.
  */
 export function getHarness(id, opts = {}) {
   const wanted = id == null || id === AGENT_ADAPTER_ID ? null : canonicalProviderId(id);
@@ -565,6 +575,8 @@ export function getHarness(id, opts = {}) {
   if (config === undefined) {
     try { config = opts.getConfig ? opts.getConfig() : getConfig(); } catch { config = {}; }
   }
+  const runner = resolveRunner('agent', config ?? {});
+  if (runner.kind === 'blocked' && !opts.skipAgent) throw new RunnerBlockedError(runner.reason);
   return createAgentAdapter({ ...opts, config: config ?? {}, provider: wanted });
 }
 

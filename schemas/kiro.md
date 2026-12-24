@@ -1,6 +1,6 @@
 # Kiro CLI — session schema
 
-**Status:** captured (on-disk import; live hooks available)
+**Status:** captured (on-disk import, no hooks needed)
 **Adapter:** `lib/kiro/adapter.mjs` · **Importer:** `lib/kiro/import.mjs`
 
 ## Where the files are
@@ -12,8 +12,10 @@
 ~/.kiro/sessions/cli/<session-uuid>.lock       # present only while the session is ACTIVE
 ```
 
-A session is **complete and safe to import** when it has a non-empty `.jsonl` and **no** sibling
-`.lock`. Kiro CLI is descended from the Amazon Q Developer CLI; hooks and layout reflect that.
+The hub's scan imports a session when its `.jsonl` is not empty and its folder is
+[registered and set to record](../docs/setup.md#recording-sessions). The folder comes from the first MCP call that
+carries a `workspaceUri`; a session without one is left out. The `.lock` file is not checked: a transcript that
+has grown is imported again over the old record. Kiro CLI is descended from the Amazon Q Developer CLI; hooks and layout reflect that.
 
 ## Transcript format
 
@@ -25,7 +27,7 @@ Line-delimited JSON, one event per line:
 
 ### `Prompt` — the user's message
 
-Kiro records the user prompt; Claude's hook capture does not. This is a real signal gain.
+The first prompt is redacted and stored with the session.
 
 ```
 data.content[]      -> { kind: "Text", data: "<prompt text>" }
@@ -52,7 +54,7 @@ data.results{}                        keyed by "tooluse_<id>"
   .result.Error                       error string/object
 ```
 
-## Hooks (for the live path)
+## Hooks (not used by the hub)
 
 Kiro supports Claude-style hooks, configured in the agent config under a `hooks` block. Events:
 `agentSpawn`, `userPromptSubmit`, `preToolUse`, `postToolUse`, `stop`. Each entry is

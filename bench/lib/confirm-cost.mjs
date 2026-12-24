@@ -12,11 +12,14 @@
  * is never treated as $0. Such a run is refused unless the caller confirmed the unknown cost
  * explicitly (an interactive "y", or `confirmUnpriced`); a bare `--yes` is not enough.
  *
+ * Work on the program on this Mac (judge calibration) uses the owner's plan, not dollars, so it says that
+ * and how many calls it makes; there is no unknown price to accept, and `--yes` alone is enough.
+ *
  * `--skip-agent` runs are exempt — they spend nothing, so gating them here would just be noise in
  * front of a free plumbing check.
  */
 
-import { PROVIDERS, canonicalProviderId, ratesFor, resolveJob } from '../../lib/providers/registry.mjs';
+import { PROVIDERS, canonicalProviderId, describeRunner, ratesFor, resolveJob } from '../../lib/providers/registry.mjs';
 import { DEFAULT_BUDGETS } from '../agent/loop.mjs';
 
 export class AbortedError extends Error {}
@@ -26,10 +29,12 @@ export class UnpricedError extends Error {}
  * What a run is expected to cost at most, for one (provider, model).
  *   priced:   rates are known -> { basis: 'rates', maxUsd }
  *   reported: no rates, but the provider reports the cost it charged -> { basis: 'reported', maxUsd: null }
- *   unpriced: neither -> { basis: 'unpriced', maxUsd: null }; the cost is UNKNOWN, never $0.
+ *   plan:     a program on this Mac -> { basis: 'plan', maxUsd: null }; it uses the owner's plan.
+ *   unpriced: none of these ->{ basis: 'unpriced', maxUsd: null }; the cost is UNKNOWN, never $0.
  */
 export function plannedCost({ provider, model, plannedTrials, config = {} } = {}) {
   const cid = canonicalProviderId(provider);
+  if (describeRunner(cid).billing === 'plan') return { basis: 'plan', provider: cid, model: model ?? null, perTrialMaxUsd: null, maxUsd: null };
   const known = typeof cid === 'string' && Object.hasOwn(PROVIDERS, cid) ? PROVIDERS[cid] : null;
   const rates = known && model ? ratesFor(cid, model, config) : null;
   if (rates && Number.isFinite(rates.input) && Number.isFinite(rates.output)) {
@@ -71,13 +76,17 @@ export async function confirmCost({
   const cost = plannedCost({ provider: providerId, model: modelName, plannedTrials, config });
 
   const against = modelName ? ` against ${modelName}` : '';
-  output.write(`\n⚠ Tier-3 run: ${label}  [provider: ${providerId ?? 'unknown'}]\n`);
-  output.write(`  ${plannedTrials} real agent invocation(s)${against}. Real tokens and dollars will be spent.\n`);
+  if (cost.basis === 'plan') {
+    output.write(`\n${label}\n  ${plannedTrials} call(s) to ${describeRunner(providerId).label}. They use your plan and count toward its limits; no dollars are charged.\n`);
+  } else {
+    output.write(`\n⚠ Tier-3 run: ${label}  [provider: ${providerId ?? 'unknown'}]\n`);
+    output.write(`  ${plannedTrials} real agent invocation(s)${against}. Real tokens and dollars will be spent.\n`);
+  }
   if (cost.basis === 'rates') {
     output.write(`  Planned cost: at most $${cost.maxUsd.toFixed(2)} (budget ceiling of ${(DEFAULT_BUDGETS.maxTokens / 1e6).toFixed(1)}M tokens per trial at the dearer registry rate; real spend is usually far lower).\n`);
   } else if (cost.basis === 'reported') {
     output.write('  Planned cost: no upfront figure; the provider reports the cost it charged and each trial is recorded with it.\n');
-  } else {
+  } else if (cost.basis === 'unpriced') {
     output.write(`  Planned cost: UNKNOWN. No rates are set for ${providerId ?? 'this provider'}${modelName ? ` / ${modelName}` : ''} and the provider does not report a cost, so spend cannot be priced and is not assumed to be $0.\n`);
   }
 
@@ -107,6 +116,7 @@ export async function confirmCost({
 
   const tty = isTTY ?? input.isTTY;
   if (!tty) {
+    if (cost.basis === 'plan') throw new Error('refusing to use your plan unattended — pass --yes to confirm the calls above');
     throw new Error('refusing to spend tokens unattended — pass --yes to confirm the cost above, '
       + 'or --skip-agent for a free plumbing run');
   }

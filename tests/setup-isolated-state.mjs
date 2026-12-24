@@ -80,6 +80,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 delete process.env.ANTHROPIC_PROFILE;
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
+process.env.METASKILLS_LOCAL_RUNNER = '0'; // tests cover the API path unless they pass their own config
 
 // Best-effort teardown. A killed process (SIGKILL, a crashed runner) leaves the directory behind in
 // the OS temp dir, which is the right place for it to be reaped.

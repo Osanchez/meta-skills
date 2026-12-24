@@ -5,6 +5,7 @@ import { Modal, Pill, Loading, ErrorNote } from './ui.jsx';
 import { HarnessChip, HarnessLogoBadge, RepoChip } from './HarnessChip.jsx';
 import { installHarnessMeta } from '../harness.js';
 import { Popover } from './DataTable.jsx';
+import { Needs } from './SkillFacts.jsx';
 
 /**
  * InstallSummary + its dialog — where a skill, mod or workflow is installed on this machine, and the
@@ -28,6 +29,8 @@ const STATE = {
   unknown: { tone: 'muted', label: 'unknown', hint: "Couldn't tell whether it is installed here." },
   own: { tone: 'muted', label: "repo's own copy", hint: "This repo already has its own committed skill with this name. The hub won't touch it." },
   different: { tone: 'warn', label: 'other address', hint: 'Something is registered under this name, but it points at a different address. Installing replaces it with this server.' },
+  unavailable: { tone: 'muted', label: 'not available', hint: 'The hub cannot install here.' },
+  otherLibrary: { tone: 'warn', label: 'from another library', hint: "Installed from another skill library, so updates skip it. Install it here to make it follow this library." },
   legacy: { tone: 'muted', label: 'old sync copy', hint: 'An old copy that ai:sync used to put in every repo. The next ai:sync deletes it. To keep it, install it here.' },
 };
 
@@ -41,6 +44,26 @@ const CELL = {
 };
 
 const isIn = (t) => t.state === 'installed' || t.state === 'outdated';
+const installable = (t) => (!isIn(t) || Boolean(t.otherLibrary)) && !t.unavailable && t.supported !== false && t.state !== 'foreign' && t.state !== 'unknown';
+/** A copy that is there keeps its own state; only an empty place reads as "not available". */
+const shownState = (t) => (isIn(t) && t.otherLibrary ? STATE.otherLibrary : t.unavailable && t.state === 'absent' ? STATE.unavailable : STATE[t.state] || STATE.unknown);
+
+/** Why some targets can't be used, once per reason: a container gives every harness the same one. */
+export function unavailableReasons(targets) {
+  const byReason = new Map();
+  for (const t of targets.filter((x) => x.unavailable)) byReason.set(t.reason, [...(byReason.get(t.reason) ?? []), t.label]);
+  return [...byReason].map(([reason, labels]) => ({ reason, labels }));
+}
+
+/** What an update did to one item's copies, a line each: the ones it left alone say why. */
+export function updateLines(r, kind, name) {
+  const mine = (list) => (list ?? []).filter((c) => c.kind === kind && c.name === name);
+  const lines = [
+    ...mine(r.changes).map((c) => (c.action === 'skipped' ? `– ${c.target}: not updated (${c.why})` : `✓ ${c.target}: ${c.action}${c.why ? ` (${c.why})` : ''}`)),
+    ...mine(r.errors).map((e) => `✗ ${e.target}: ${e.error}`),
+  ];
+  return { ok: mine(r.errors).length === 0, lines: lines.length ? lines : ['Nothing to update.'] };
+}
 const removable = (t) => isIn(t) || t.state === 'legacy';
 
 function TargetLogo({ harness }) {
@@ -49,7 +72,7 @@ function TargetLogo({ harness }) {
 
 const NOUN = { skill: 'harness', mod: 'harness', workflow: 'repo', mcp: 'harness' };
 
-function InstallModal({ kind, name, status, onClose, onChanged }) {
+export function InstallModal({ kind, name, status, onClose, onChanged }) {
   const [picked, setPicked] = useState(new Set());
   const [busy, setBusy] = useState(null);
   const [result, setResult] = useState(null);
@@ -82,11 +105,10 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
     setResult(null);
     try {
       const r = await api.updateInstalls();
-      const mine = r.changes.filter((c) => c.kind === kind && c.name === name);
       const s = await api.installStatus(kind, name);
       setCurrent(s);
       onChanged?.(s);
-      setResult({ ok: r.errors.length === 0, lines: mine.length ? mine.map((c) => `✓ ${c.target}: ${c.action}`) : ['Nothing to update.'] });
+      setResult(updateLines(r, kind, name));
     } catch (e) {
       setResult({ ok: false, lines: [e.message] });
     } finally {
@@ -96,7 +118,7 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
 
   const pickedList = [...picked];
   const byId = (id) => targets.find((t) => t.id === id);
-  const canInstallPicked = pickedList.some((id) => byId(id) && !isIn(byId(id)) && byId(id).supported !== false);
+  const canInstallPicked = pickedList.some((id) => byId(id) && installable(byId(id)));
   const canRemovePicked = pickedList.some((id) => byId(id) && removable(byId(id)));
   // Skills have two kinds of target: a harness's home folder (every project, just you) and a
   // harness's folder inside a repo (that repo only, committed for its team). Mods and workflows have
@@ -108,6 +130,7 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
   const repoIn = repoTargets.filter(isIn);
   const homeIn = homeTargets.filter(isIn);
   const isSkill = kind === 'skill';
+  const reasons = unavailableReasons(targets);
 
   return (
     <Modal onClose={onClose} className={isSkill ? 'max-w-3xl' : 'max-w-xl'}>
@@ -137,8 +160,8 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
       )}
       <ul className={`${isSkill ? 'mt-2' : 'mt-4'} divide-y divide-hair rounded-lg border border-hair`}>
         {homeTargets.map((t) => {
-          const st = STATE[t.state] || STATE.unknown;
-          const disabled = t.state === 'foreign' || t.state === 'unknown' || !!busy;
+          const st = shownState(t);
+          const disabled = t.unavailable || t.state === 'foreign' || t.state === 'unknown' || !!busy;
           return (
             <li key={t.id}>
               <label className={`flex items-center gap-3 px-3 py-2.5 ${disabled ? 'opacity-70' : 'cursor-pointer hover:bg-hair/40'}`}>
@@ -196,13 +219,13 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
                           const t = row.find((x) => x.harness === h);
                           if (!t) return <td key={h} className="px-2 py-2 text-center text-muted">—</td>;
                           // In a repo, a copy we did not install is that repo's own committed skill.
-                          const st = t.state === 'foreign' ? STATE.own : STATE[t.state] || STATE.unknown;
-                          const disabled = t.state === 'foreign' || !!busy || (t.supported === false && !removable(t));
+                          const st = t.state === 'foreign' ? STATE.own : shownState(t);
+                          const disabled = t.unavailable || t.state === 'foreign' || !!busy || (t.supported === false && !removable(t));
                           return (
                             <td key={h} className="px-2 py-2 text-center">
-                              <label title={`${t.label}: ${st.label}\n${t.path}\n${st.hint}`}
+                              <label title={`${t.label}: ${st.label}\n${t.path}\n${t.reason || st.hint}`}
                                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] ${CELL[t.state] || CELL.absent} ${disabled ? 'cursor-not-allowed opacity-60' : ''}`}>
-                                <input type="checkbox" checked={picked.has(t.id)} disabled={disabled} onChange={() => toggle(t.id)} />
+                                <input type="checkbox" aria-label={`${t.label}: ${st.label}`} checked={picked.has(t.id)} disabled={disabled} onChange={() => toggle(t.id)} />
                                 {t.state === 'absent' ? '' : st.label}
                               </label>
                             </td>
@@ -218,6 +241,14 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
         </>
       )}
 
+      {reasons.length ? (
+        <div className="mt-3 space-y-1 text-xs text-warn" data-testid="unavailable">
+          {reasons.map(({ reason, labels }) => <p key={reason} className="break-words">Not available for {labels.join(', ')}: {reason}.</p>)}
+        </div>
+      ) : null}
+
+      {isSkill ? <Needs requires={current.requires} className="mt-4" /> : null}
+
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button className="btn btn-install" disabled={!!busy || !canInstallPicked} onClick={() => run('install', pickedList)}>
           {busy === 'install:some' ? 'Installing…' : 'Install selected'}
@@ -226,11 +257,11 @@ function InstallModal({ kind, name, status, onClose, onChanged }) {
           {busy === 'uninstall:some' ? 'Removing…' : 'Uninstall selected'}
         </button>
         <span className="mx-1 h-5 w-px bg-hair" aria-hidden="true" />
-        <button className="btn btn-install" disabled={!!busy || homeTargets.filter((t) => t.state !== 'foreign' && t.state !== 'unknown').every(isIn)} onClick={() => run('install', 'all')}
+        <button className="btn btn-install" disabled={!!busy || !homeTargets.some(installable)} onClick={() => run('install', 'all')}
           title={isSkill ? 'Installs to every harness in your root folder. Repo folders change only when you tick them.' : undefined}>
           {busy === 'install:all' ? 'Installing…' : isSkill ? 'Install to all harnesses' : 'Install to all'}
         </button>
-        <button className="btn btn-uninstall" disabled={!!busy || !targets.some(removable)} onClick={() => run('uninstall', 'all')}
+        <button className="btn btn-uninstall" disabled={!!busy || !targets.some((t) => removable(t) && !t.unavailable)} onClick={() => run('uninstall', 'all')}
           title={isSkill ? 'Removes every copy this repo installed, in your root folder and in repo folders.' : undefined}>
           {busy === 'uninstall:all' ? 'Removing…' : isSkill ? 'Uninstall everywhere' : 'Uninstall from all'}
         </button>
@@ -282,7 +313,7 @@ export function InstallSummary({ kind, name, onChanged }) {
       <span className="text-xs tabular-nums text-muted">
         {installed.length} of {homeTotal} {noun}{kind === 'skill' ? ` · ${repoCount} repo${repoCount === 1 ? '' : 's'}` : ''}
       </span>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-1 basis-40 flex-wrap items-center gap-1.5">
         {installed.length === 0 && repoCount === 0
           ? <span className="text-sm text-muted">Not installed on this machine.</span>
           : installed.map((t) => (
@@ -300,6 +331,24 @@ export function InstallSummary({ kind, name, onChanged }) {
           onClose={() => { setOpen(false); reload(); if (changed) { setChanged(false); onChanged?.(); } }}
           onChanged={() => setChanged(true)} />
       )}
+    </div>
+  );
+}
+
+/** Opens the dialog from a list row. Where the item is installed is only read when it is clicked. */
+export function InstallButton({ kind, name }) {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const open = async () => {
+    setBusy(true); setErr('');
+    try { setStatus(await api.installStatus(kind, name)); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="shrink-0">
+      <button className="btn" disabled={busy} onClick={open} aria-label={`Manage installs of ${name}`}>{busy ? 'Checking…' : 'Manage installs'}</button>
+      {err ? <p className="mt-1 text-xs text-bad">{err}</p> : null}
+      {status ? <InstallModal kind={kind} name={name} status={status} onClose={() => setStatus(null)} /> : null}
     </div>
   );
 }

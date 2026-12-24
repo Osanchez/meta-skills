@@ -5,24 +5,40 @@
     "claude": {
       "label": "Claude Code",
       "status": "captured",
-      "capture": "live hooks",
+      "capture": "transcript scan; live hooks are an optional extra",
       "transcriptDir": "~/.claude/projects/<url-encoded-cwd>/",
       "transcriptGlob": "~/.claude/projects/*/*.jsonl",
       "perSessionFiles": [
-        { "glob": "<session-uuid>.jsonl", "role": "transcript", "format": "jsonl", "required": true }
+        { "glob": "<session-uuid>.jsonl", "role": "transcript", "format": "jsonl", "required": true },
+        { "glob": "<session-uuid>/subagents/agent-*.jsonl", "role": "subagent-transcript", "format": "jsonl", "required": false }
       ],
       "lineFormat": "jsonl",
       "lineKeys": ["sessionId", "type", "timestamp", "content", "operation"],
       "hookConfig": "~/.claude/settings.json (hooks.PostToolUse / hooks.UserPromptSubmit / hooks.Stop / hooks.SessionEnd)",
       "captureScripts": ["hooks/capture-step.mjs", "hooks/capture-prompt.mjs", "hooks/capture-seal.mjs"],
-      "adapter": null,
+      "adapter": "lib/capture/adapters/claude.mjs",
       "capturesUserPrompt": true,
       "spec": "claude.md"
+    },
+    "codex": {
+      "label": "Codex",
+      "status": "captured",
+      "capture": "transcript scan",
+      "transcriptDir": "~/.codex/sessions/<YYYY>/<MM>/<DD>/",
+      "transcriptGlob": "~/.codex/sessions/*/*/*/rollout-*.jsonl",
+      "perSessionFiles": [
+        { "glob": "rollout-*-<session-id>.jsonl", "role": "transcript", "format": "jsonl", "required": true }
+      ],
+      "lineFormat": "jsonl",
+      "lineKeys": ["timestamp", "ordinal", "type", "payload"],
+      "adapter": "lib/capture/adapters/codex.mjs",
+      "capturesUserPrompt": true,
+      "spec": "codex.md"
     },
     "kiro": {
       "label": "Kiro CLI",
       "status": "captured",
-      "capture": "on-disk import (adapter); live hooks available",
+      "capture": "on-disk import",
       "transcriptDir": "~/.kiro/sessions/cli/",
       "transcriptGlob": "~/.kiro/sessions/cli/*.jsonl",
       "perSessionFiles": [
@@ -36,7 +52,8 @@
       "eventKinds": ["Prompt", "AssistantMessage", "ToolResults"],
       "toolKinds": ["ExecuteCmd", "FileWrite", "FileRead", "Grep", "Mcp", "Task", "Code", "Summary", "AgentCrew"],
       "hookConfig": "Kiro agent config, hooks block (agentSpawn / userPromptSubmit / preToolUse / postToolUse / stop)",
-      "adapter": "lib/kiro/adapter.mjs",
+      "adapter": "lib/capture/adapters/kiro.mjs",
+      "translator": "lib/kiro/adapter.mjs",
       "importer": "lib/kiro/import.mjs",
       "completeWhen": "no sibling <uuid>.lock and non-empty transcript",
       "capturesUserPrompt": true,
@@ -45,15 +62,15 @@
     "cursor": {
       "label": "Cursor",
       "status": "pending-files",
-      "capture": "not yet — no transcript store present on this machine",
+      "capture": "not yet: only the presence of ~/.cursor is reported",
       "transcriptDir": null,
       "transcriptGlob": null,
       "perSessionFiles": [],
-      "knownStorageHypothesis": "VS Code-derived: chat history in a SQLite state.vscdb under the Cursor user-data dir (workspaceStorage/<hash>/state.vscdb and globalStorage/state.vscdb). Unconfirmed here; only ~/.cursor/mcp.json exists.",
-      "adapter": null,
+      "knownStorageHypothesis": "VS Code-derived: chat history in a SQLite state.vscdb under the Cursor user-data dir (workspaceStorage/<hash>/state.vscdb and globalStorage/state.vscdb). Unconfirmed, and not used by the adapter.",
+      "adapter": "lib/capture/adapters/cursor.mjs",
       "capturesUserPrompt": null,
       "spec": "cursor.md",
-      "blockedOn": "acquire a real Cursor chat/session export to confirm the schema"
+      "blockedOn": "a real Cursor session export, to confirm the storage location and format"
     }
   }
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, rmSync, utimesSync, readFileSync } from 'node:fs';
-import { appendStepToSession, recordPromptForSession, turnSeal, finalizeSession, idleSweep } from '../lib/session.mjs';
+import { appendStepToSession, recordPromptForSession, turnSeal, finalizeSession, idleSweep, markSessionEnd } from '../lib/session.mjs';
 import { sessionSpoolPath, sessionFinalizedPath } from '../lib/paths.mjs';
 import { getSession } from '../lib/session-store/index.mjs';
 import { randomHex } from './corpus.mjs';
@@ -159,4 +159,29 @@ test('recordPromptForSession keeps only the first prompt TEXT but a boundary for
   await finalizeSession(sessionId, { trigger: 'SessionEnd' });
   const rec = await getSession(sessionId);
   assert.equal(rec.promptBoundaries.length, 2, 'both human turns reach the finalized record');
+});
+
+test('the sweep finalizes a session that ended at once, but not one that was resumed since', async (t) => {
+  const ended = `test-sess-ended-${randomHex(4)}`;
+  const resumed = `test-sess-resumed-${randomHex(4)}`;
+  t.after(() => { cleanup(ended); cleanup(resumed); });
+  const step = (id) => appendStepToSession({
+    session_id: id, cwd: '/x/repo', tool_name: 'Bash', tool_input: { command: 'echo hi' }, tool_response: { stdout: 'hi', stderr: '' }, tool_use_id: 't1',
+  });
+  for (const id of [ended, resumed]) { step(id); markSessionEnd({ session_id: id, reason: 'logout' }); }
+  step(resumed);
+
+  const byId = Object.fromEntries((await idleSweep({ idleMinutes: 30 })).map((r) => [r.sessionId, r]));
+  assert.equal(byId[ended]?.finalized, true);
+  const record = await getSession(ended);
+  assert.deepEqual([record.trigger, record.endReason], ['SessionEnd', 'logout']);
+  assert.equal(byId[resumed], undefined);
+  assert.equal(existsSync(sessionSpoolPath(resumed)), true);
+});
+
+test('sealing or ending a session with no spool writes nothing', () => {
+  const sessionId = `test-sess-none-${randomHex(4)}`;
+  assert.equal(turnSeal({ session_id: sessionId }).sealed, false);
+  assert.equal(markSessionEnd({ session_id: sessionId }).marked, false);
+  assert.equal(existsSync(sessionSpoolPath(sessionId)), false);
 });

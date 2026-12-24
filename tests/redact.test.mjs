@@ -1,11 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
-  redactText, verifyNoCredentials, redactStep, isDeniedPath, globToRegExp,
+  redactText, verifyNoCredentials, redactStep, redactDeep, isDeniedPath, globToRegExp, loadDenyGlobs, readDenyGlobs,
 } from '../lib/redact.mjs';
 import {
   credentialFixtures, identityFixtures, cleanTextFixtures, fakeStep, fakeDeniedPathStep,
-  fakeEnvAssignment, randomHex,
+  fakeEnvAssignment, fakeAwsAccessKeyId, fakePrivateKeyBlock, randomHex,
 } from './corpus.mjs';
 
 test('every credential fixture is fully cleaned by redactText', () => {
@@ -240,4 +245,265 @@ test('a JSON-shaped secret in tool output is redacted in place, not dropped with
   const r = redactStep({ tool_name: 'Bash', tool_input: { command: 'curl -s x' }, tool_response: { stdout: '{"password": "hunter22Q"}' } });
   assert.equal(r.dropped, false);
   assert.equal(r.step.tool_response.stdout, '{"password": "[REDACTED:credential-value]"}');
+});
+
+/** Neither the secret nor any 8 characters of it are left, and a second pass agrees. */
+function assertGone(text, ...secrets) {
+  const out = redactText(text).text;
+  for (const s of secrets) for (let i = 0; i + 8 <= s.length; i++) assert.ok(!out.includes(s.slice(i, i + 8)), `leaked from: ${text.slice(0, 80)} -> ${out.slice(0, 160)}`);
+  assert.equal(redactText(out).text, out, `not idempotent: ${out.slice(0, 160)}`);
+  assert.equal(verifyNoCredentials(JSON.stringify({ x: out })).clean, true, `the check disagrees: ${out.slice(0, 160)}`);
+  return out;
+}
+
+test('a private key with one of its two marker lines missing is removed, in any wrapping', () => {
+  const [begin, ...rest] = fakePrivateKeyBlock().split('\n');
+  const end = rest.pop();
+  const lines = [...rest, 'Zm9vYmFy']; // the last line of a key is usually short
+  const wraps = {
+    'no END': [begin, ...lines].join('\n'),
+    'no BEGIN': [...lines, end].join('\n'),
+    'escaped newlines': [begin, ...lines].join('\\n'),
+    'a diff': [begin, ...lines].map((l) => `+${l}`).join('\n'),
+    'line numbers': [begin, ...lines].map((l, i) => `${i + 1}\t${l}`).join('\n'),
+    'a header': [begin, 'Proc-Type: 4,ENCRYPTED', '', ...lines].join('\n'),
+    'CRLF': [...lines, end].join('\r\n'),
+    'no BEGIN, full last line': [...rest, end].join('\n'),
+  };
+  for (const [name, text] of Object.entries(wraps)) {
+    const out = assertGone(`before\n${text}`, ...lines);
+    assert.ok(out.startsWith('before'), name);
+  }
+  const pgp = (kind) => ['-----', kind, ' PGP PRIVATE KEY ', 'BLOCK-----'].join('');
+  assertGone([pgp('BEGIN'), 'Version: Demo 1', '', ...lines, '=aB3d', pgp('END')].join('\n'), ...lines);
+  assertGone([...lines, '=aB3d', pgp('END')].join('\n'), ...lines);
+  const code = "const isKey = (s) => s.startsWith('-----BEGIN PRIVATE KEY-----'); // then the body";
+  assert.equal(redactText(code).text, code, 'a marker line alone is code, not a key');
+});
+
+test('a quoted value goes whole: any length, escaped quotes, no closing quote', () => {
+  const [a, b] = [randomHex(12), randomHex(12)];
+  const long = randomHex(4000);
+  assertGone(`password = "${long}" ok`, long);
+  assertGone(`password = "${a} ${b}`, a, b);
+  assertGone(`"password": "${a}\\"${b}", "n": 1`, a, b);
+  assertGone(JSON.stringify({ log: JSON.stringify({ log: JSON.stringify({ password: `${a}"${b}` }) }) }), a, b);
+  assertGone(`{"password": "{${a}"}`, a);
+  assertGone(`run --password "${a} ${b}" -v`, a, b);
+  assertGone(`["run", "--password", "${a} ${b}"]`, a, b);
+  assertGone(`password="${fakeAwsAccessKeyId()} ${a}"`, a);
+  assertGone(`password=${fakeAwsAccessKeyId()}-${a}`, a);
+  assertGone(`<password>${long}</password><db:token kind="x"><![CDATA[${a}]]></db:token>`, long, a);
+  assert.equal(redactText(`password = "${a}" + "keep me"`).text, 'password = "[REDACTED:credential-value]" + "keep me"');
+  assert.equal(redactText(`password = "${a}\nkeep me`).text, 'password = "[REDACTED:credential-value]\nkeep me');
+  assert.doesNotThrow(() => JSON.parse(redactText(JSON.stringify({ password: `${a}"${b}\\`, n: 1 })).text));
+  for (const code of ["throw new Error('missing token: ' + name)", 'log("token:" + t)', 'if (key === "password:") {']) {
+    assert.equal(redactText(code).text, code);
+  }
+});
+
+test('a key is found after an escape sequence, a colour code or an underscore', () => {
+  const key = fakeAwsAccessKeyId();
+  for (const before of ['\\n', '\\t', '\\u001b[31m', '\\u0022', '%20', 'X_', '\u001b[1;31m', '\u001b[K']) assertGone(`x${before}${key} y`, key);
+  assertGone(JSON.stringify({ log: `x\n${key}` }), key);
+});
+
+test('invisible characters are removed before the rules run, and cannot hide a key from the check', () => {
+  const value = randomHex(12);
+  assertGone(`\u001b[01;31m\u001b[KDB_PASSWORD\u001b[m\u001b[K=${value}`, value);
+  assertGone([...`DB_PASSWORD=${value}`].join('\0'), value);
+  assertGone(`pass\u200bword=${value}`, value);
+  assert.equal(verifyNoCredentials(`pass\u200bword=${value}`).clean, false);
+  assert.equal(redactText('\u001b]0;title\u0007\u001b[32mok\u001b[0m').text, 'ok');
+});
+
+test('partial values: whole env lines, Bearer with / and +, Authorization headers, @ in a URL password', () => {
+  const [a, b] = [randomHex(10), randomHex(10)];
+  for (const c of [';', '&', '<', ')', '\\', ',', "'", '$']) assertGone(`A=1\nexport DB_PASSWORD=${a}${c}${b}\r\nB=2`, a, b);
+  assertGone(`Authorization: Bearer ${a}/${b}+${a}==`, a, b);
+  assertGone(`curl -H 'Authorization: Basic ${a}=='`, a);
+  assertGone(`{"Authorization": "Basic ${a}"}`, a);
+  assertGone(`postgres://u:${a}@${b}@db.example.test/x`, a, b);
+  assertGone(`redis://:${a}@localhost:6379`, a);
+  for (const keep of ['DB_PASSWORD_FILE=/run/x;y', 'API_KEY=$OTHER;', 'MAX_TOKENS=4096']) assert.equal(redactText(keep).text, keep);
+});
+
+test('keys of the services the skills use are recognised by shape alone', () => {
+  const b62 = (n) => 'Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0'.repeat(8).slice(0, n);
+  const letters = 'AbCdEfGhIjKlMnOpQrStUvWxYz'.repeat(2).slice(0, 34);
+  const keys = {
+    OpenRouter: ['sk-or-', 'v1-', randomHex(32)], ElevenLabs: ['sk', '_', randomHex(24)], Tripo: ['ts', 'k_', b62(43)],
+    'Hugging Face': ['h', 'f_', letters], 'Hugging Face org': ['api', '_org_', letters],
+    Anthropic: ['sk-ant-', 'api03-', b62(93), 'AA'], 'Anthropic admin': ['sk-ant-', 'admin01-', b62(93), 'AA'],
+    OpenAI: ['sk-', 'proj-', b62(74), '_', b62(74)], 'OpenAI service': ['sk-', 'svcacct-', b62(74)],
+    'GitHub classic': ['gh', 'p_', b62(36)], 'GitHub fine-grained': ['github', '_pat_', b62(82)],
+    Google: ['AI', 'za', b62(35)], 'Google AQ': ['A', 'Q.', b62(50)], 'Google OAuth': ['GOC', 'SPX-', b62(28)],
+  };
+  for (const [name, parts] of Object.entries(keys)) {
+    const key = parts.join('');
+    for (const text of [`use ${key} now`, `x\\n${key}`, key]) {
+      const hits = redactText(text).hits.filter((h) => h.severity === 'credential');
+      assert.ok(hits.length > 0, `${name} is not known by its shape`);
+      assert.ok(!redactText(text).text.includes(key.slice(-8)), name);
+    }
+  }
+  for (const keep of ['mask_sk_buff', 'task-runner-with-a-long-name-here', 'hf_hub_download(repo_id)', 'C:\\new\\task-runner-with-a-long-name']) {
+    assert.equal(redactText(keep).text, keep);
+  }
+});
+
+test('structured values: arrays and objects under a secret key, name/value pairs, argument lists', () => {
+  const s = randomHex(12);
+  const mask = '[REDACTED:credential-value]';
+  const cases = [
+    [{ token: [s] }, { token: [mask] }],
+    [{ password: { value: s } }, { password: { value: mask } }],
+    [{ credentials: [{ user: s, extra: { deep: s } }] }, { credentials: [{ user: mask, extra: { deep: mask } }] }],
+    [{ env: [{ name: 'DB_PASSWORD', value: s }, { name: 'MODE', value: 'dev' }] }, { env: [{ name: 'DB_PASSWORD', value: mask }, { name: 'MODE', value: 'dev' }] }],
+    [{ args: ['--password', s, '--token', '--verbose', 'x'] }, { args: ['--password', mask, '--token', '--verbose', 'x'] }],
+    [{ headers: { Authorization: s } }, { headers: { Authorization: mask } }],
+    // What a schema says ABOUT a password, and counts, are not the secret.
+    [{ password: { type: 'string', description: 'at least 12 characters' } }, null],
+    [{ usage: { input_tokens: 5 }, password: null, token: true }, null],
+  ];
+  for (const [input, expected] of cases) assert.deepEqual(redactDeep(input).value, expected ?? input);
+  // The same pair as text, in JSON and in YAML.
+  assertGone(`{"name":"DB_PASSWORD","value":"${s}"}`, s);
+  assertGone(`- name: DB_PASSWORD\n  value: ${s}`, s);
+});
+
+test('identity data in an object key is rewritten, and keys that become the same both stay', () => {
+  const { value } = redactDeep({ 'a@example.test': 1, 'b@example.test': 2, plain: 3 });
+  assert.deepEqual(value, { '[REDACTED:email]': 1, '[REDACTED:email] (2)': 2, plain: 3 });
+});
+
+test('a random string is not trusted as a tool id; a provider id is', () => {
+  const random = 'Zk9xQ2vB7nL4pR8sT1wY6uH3jD5fG0aC';
+  const id = (v) => redactStep({ ...fakeStep(), tool_use_id: v }).step.tool_use_id;
+  assert.match(id(random), /^id-[0-9a-f]{16}$/);
+  assert.equal(id(random), id(random));
+  assert.equal(id(`toolu_${random}`), `toolu_${random}`);
+});
+
+test('denied paths: relative, upper case, in lists, under other field names', () => {
+  for (const p of ['.env', '.ENV', './.env', 'secrets/x', 'certs/A.PEM', 'C:\\work\\.env']) assert.equal(isDeniedPath(p), true, p);
+  for (const p of ['src/env.js', '.envrc', 'secrets.md']) assert.equal(isDeniedPath(p), false, p);
+  const step = (tool_input) => redactStep({ ...fakeStep(), tool_input });
+  for (const input of [{ paths: ['src/a.js', '/w/.env'] }, { files: [{ path: '/w/.env' }] }, { filename: '.env' }, { edits: [{ file_path: '.env' }] }]) {
+    assert.equal(step(input).reason, 'denied-path', JSON.stringify(input));
+  }
+  assert.equal(step({ paths: ['src/a.js'], note: '.env' }).dropped, false);
+});
+
+test('a library with no deny list falls back to the shipped one, never to an empty one', () => {
+  assert.equal(readDenyGlobs('/nowhere/sensitive-paths.yaml'), null);
+  assert.ok(loadDenyGlobs().includes('**/.env'));
+  // Loaded against a library that has no such file.
+  const code = "import { isDeniedPath } from './lib/redact.mjs'; process.stdout.write(String(isDeniedPath('/w/.env')));";
+  const empty = mkdtempSync(join(tmpdir(), 'no-deny-list-'));
+  try {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', env: { ...process.env, METASKILLS_LIBRARY_ROOT: empty },
+    });
+    assert.equal(out, 'true');
+  } finally { rmSync(empty, { recursive: true, force: true }); }
+});
+
+test('a secret element with no closing tag is redacted to the end of its line, at most 8,192 characters', () => {
+  const [a, b] = [randomHex(12), randomHex(12)];
+  assert.equal(assertGone(`<password>${a} ${b}\nkeep me`, a, b), '<password>[REDACTED:credential-value]\nkeep me');
+  assertGone(`<db:token kind="x">${a}<br>${b}`, a, b);
+  assertGone(`<password>${a}</passw`, a);
+  const out = redactText(`<password>${'ab'.repeat(4096)}rest`).text;
+  assert.equal(out, '<password>[REDACTED:credential-value]rest');
+  for (const keep of ['const a: Array<Token> = b;', 'type P = [REDACTED:credential-value]<Token>;', 'return <TokenRow name={x} />;', 'usage: login <token>', '"login <token>"', 'login `<token>`', '<token>\n  <id>7</id>', '<password></password>']) {
+    assertGone(keep);
+    assert.equal(redactText(keep).text, keep);
+  }
+});
+
+/** One entry per rule for a secret in an ordinary command or file: what must go, and what must stay. */
+const [A, B] = [`q7${randomHex(10)}`, `w3${randomHex(10)}`];
+const EVERYDAY = {
+  'user-password-argument': {
+    gone: [`curl -u admin:${A} https://x.test`, `curl -uadmin:${A} x`, `curl --user "admin:${A} ${B}" x`, `curl -u 'admin:${A} ${B}' x`, `curl --proxy-user=me:${A} x`],
+    keep: ['docker run -u 1000:1000 x', 'curl -u "$USER:$PASS" x', 'git push -u origin main'],
+  },
+  'password-argument': {
+    gone: [`docker login -u me -p ${A} r.test`, `sshpass -p "${A} ${B}" ssh x`, `mysql -uroot -p${A} db`, `redis-cli -h x -a ${A}`, `gh secret set NAME --body ${A}`],
+    keep: ['docker run -p 8080:80 x', 'mysql -u root -p db', 'docker login -u me -p $PASS'],
+  },
+  'authorization-value': {
+    gone: [`curl -H "Authorization: Key ${A}" x`, `Authorization: ${A}`, `{"Authorization": "ApiKey ${A}"}`, `Authorization: Digest username="a", response="${A}"`],
+    keep: ['Authorization: required', 'authorization: see the docs', 'Authorization: Key $KEY'],
+  },
+  'cookie-header': { gone: [`curl -H 'Cookie: session=${A}; b=${B}' x`, `Set-Cookie: sid=${A}; Path=/`], keep: ['Cookie: none', 'the cookie: a small file'] },
+  'auth-field': { gone: [`//r.test/:_auth=${A}`, `{"auths":{"r.test":{"auth":"${A}"}}}`, `{"user":"a","pass":"${A}"}`], keep: ['{"pass": 12, "fail": 0}', '{"auth":"none"}'] },
+  'auth-pair': { gone: [`requests.get(u, auth=("me", "${A} ${B}"))`, `HTTPBasicAuth('me', '${A}')`], keep: ['auth=(user, password)', 'auth = ("a")'] },
+  'env-key-value': {
+    gone: [`OPENAI_KEY=${A}`, `DB_PASS="${A} ${B}"`, `export GITHUB_PAT='${A}'`, `{"SENTRY_DSN": "${A}"}`, `SOME_AUTH: ${A}`],
+    keep: ['PRIMARY_KEY=users_id_1', 'CACHE_KEY=v2-users-list', 'SORT_KEY: created_at_1', 'MY_KEY=short', 'A_KEY=$OTHER_KEY_1'],
+  },
+  'space-separated-value': {
+    gone: [`machine x.test login me password ${A}`, `ENV DB_PASSWORD ${A}`, `npm config set //r.test/:_authToken ${A}`, `aws configure set aws_secret_access_key ${A}`],
+    keep: ['ENV NODE_ENV production', 'npm config set registry https://r.test', 'ENV API_KEY $KEY'],
+  },
+  'pgpass-line': { gone: [`db.internal:5432:app:me:${A}`, `x\n*:*:*:me:${A}\ny`], keep: ['src/a.js:1234:5:error:unexpected', 'image:5000:tag', '12:30:45:10:200'] },
+  'url-user-token': { gone: [`https://${A}@git.internal/a`, `git clone https://${A}@localhost/a.git`], keep: ['ssh://git@localhost/a', 'https://x.test/@scope/a-long-package-name'] },
+  'signed-url': { gone: [`https://b.test/x?X-Amz-Signature=${A}&sig=${B}`, `https://hooks.slack.com/services/T0/B0/${A}`], keep: ['https://x.test/?sig=short', 'https://x.test/?signature_version=4'] },
+  'encoded-assignment': {
+    gone: [`{\\u0022password\\u0022:\\u0022${A} ${B}\\u0022}`, `&quot;password&quot;:&quot;${A}&quot;`, `password%3D${A}%26x`, `%22api_key%22%3A%22${A}%22`, `token%253D${A}`],
+    keep: ['&quot;password&quot; is required', 'token%20count', 'password%3Dstring%26x'],
+  },
+  'secret-in-code': {
+    gone: [
+      `const apiKey: string = "${A}";`, `password: Optional[str] = "${A}"`, `process.env['MY_API_KEY'] = '${A}'`, `const token = process.env.API_KEY || "${A}";`,
+      `headers.set("xi-api-key", "${A}")`, `os.environ.get("API_KEY", "${A}")`, `token = SecretStr("${A}")`,
+    ],
+    keep: ['const apiKey: string = load();', 'process.env["API_KEY"] = value', 'map.set("token", token)', 'os.environ.get("API_KEY", None)'],
+  },
+  'shell-default': { gone: [`API=\${API_KEY:-${A} ${B}}`, `\${DB_PASSWORD-${A}}`], keep: ['echo ${API_KEY:-}', 'x=${API_KEY:-$OTHER}', '${REGION:-eu-west-1}'] },
+  'yaml-block-value': { gone: [`password: |\n  ${A}\n\n  ${B}\nuser: me`, `"api_key": >-\r\n    ${A}`], keep: ['notes: |\n  a token is needed', 'password: |\n'] },
+  'vendor-token-other': { gone: [['gl', 'pat-', A].join(''), ['dop', '_v1_', randomHex(32)].join('')], keep: ['glpat-short', 'dop_v1_x'] },
+};
+for (const [id, { gone, keep }] of Object.entries(EVERYDAY)) {
+  test(`rule ${id}: the value goes, ordinary text stays`, () => {
+    for (const text of gone) {
+      const out = assertGone(text, ...[A, B].filter((s) => text.includes(s)));
+      assert.ok(out.includes('[REDACTED:'), text);
+      assert.ok(redactText(text).hits.some((h) => h.id === id), `another rule caught it: ${text}`);
+    }
+    for (const text of keep) assert.equal(redactText(text).text, text);
+  });
+}
+
+test('a masked YAML block keeps its step, and the lines after the block', () => {
+  assert.equal(redactText(`password: |\n  ${A}\n  ${B}\nuser: me`).text, 'password: |\n  [REDACTED:credential-value]\nuser: me');
+  const r = redactStep(fakeStep({ command: 'cat x.yaml', stdout: `password: |\n  ${A}\nuser: me` }));
+  assert.equal(r.dropped, false);
+  assert.ok(!JSON.stringify(r.step).includes(A));
+});
+
+test('names that are secret only beside a value are masked in structured data, not dropped with the step', () => {
+  const r = redactStep({ ...fakeStep(), tool_input: { env: { OPENAI_KEY: A, CACHE_KEY: 'v2-users' }, pass: A, cookie: `sid=${A}`, auth: 'none' } });
+  assert.equal(r.dropped, false);
+  assert.deepEqual(r.step.tool_input, {
+    env: { OPENAI_KEY: '[REDACTED:credential-value]', CACHE_KEY: 'v2-users' }, pass: '[REDACTED:credential-value]', cookie: '[REDACTED:credential-value]', auth: 'none',
+  });
+});
+
+test('an env value behind a grep or diff prefix, in a deeper JSON escape, or in $\'...\' goes whole', () => {
+  assertGone(`.env:3:DB_PASSWORD=ab;${A}`, A);
+  assertGone(`config/.env-12-DB_PASSWORD=ab&${A}`, A);
+  assertGone(`< DB_PASSWORD=ab;${A}`, A);
+  assertGone(`DB_PASSWORD=$'${A}\\'${B}'`, A, B);
+  assertGone([1, 2, 3, 4, 5].reduce((x) => JSON.stringify(x), { password: A }), A);
+  assertGone(`x --api-key \\\n  ${A}`, A);
+  assertGone(`x --pass ${A}`, A);
+});
+
+test('a long vendor key is found even right after a word', () => {
+  const keys = [['sk-or-', 'v1-', randomHex(32)], ['sk-', 'ant-api03-', randomHex(40)], ['sk', '_', randomHex(24)], ['gh', 'p_', randomHex(18)], ['AI', 'za', randomHex(18).slice(0, 35)]];
+  for (const parts of keys) assertGone(`Key${parts.join('')} x`, parts.join('').slice(8));
+  for (const keep of ['task-ant-farm', 'desk-project-plan', 'risk-administration']) assert.equal(redactText(keep).text, keep);
 });

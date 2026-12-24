@@ -10,7 +10,7 @@ description: |
   reports nothing. Triggers on "write a regression probe", "add a probe", "new probe", "probe pool",
   "negative transfer coverage", "regression suite has no cases".
   Needs a meta-skills checkout and a skill library (.ai-shared/probes/). Do NOT use for a skill's own LIFT
-  test — opposite design (its baseline must FAIL), and it lives under skills/<skill>/tests/. Do NOT
+  test — opposite design (its baseline must FAIL), and it lives in that skill's tests/ folder. Do NOT
   use for product tests (pytest, vitest, go test) — that is write-db-tests or write-e2e-tests.
 license: Apache-2.0
 compatibility: Designed for Claude Code and Agent Skills-compatible coding agents.
@@ -32,7 +32,7 @@ A probe is the **control arm** of the meta-skills evaluation harness. It asks on
 some *other* skill: **does carrying it in context make the agent worse at work it was already good
 at?**
 
-Probes live in the skill library's `.ai-shared/probes/` and **belong to no skill**. Every skill in the library is
+Probes live in the library's shared `.ai-shared/probes/` folder and **belong to no skill**. Every skill in the library is
 measured against the same pool, which is what keeps a full sweep `O(skills × probes)` instead of
 `O(skills²)`.
 
@@ -47,7 +47,7 @@ This inverts every design rule of a lift test, and the inversion is the point:
 |---|---|---|
 | Asks | Does skill X do its job? | Does carrying skill X break unrelated work? |
 | Baseline | **Fails** by design | **Passes** by design |
-| Lives in | `.ai-shared/skills/<skill>/tests/` | `.ai-shared/probes/` |
+| Lives in | the skill's `tests/` folder (`skill:path <skill> --evals`) | `.ai-shared/probes/` |
 | Owned by | one skill | nobody |
 | Bad news is | no improvement | a **drop** from a passing baseline |
 
@@ -80,23 +80,23 @@ run. A probe in a repo or language the pool does not yet cover is worth several 
 already does. Check the current coverage first:
 
 ```bash
-curl -s http://127.0.0.1:8095/api/probes | python3 -m json.tool   # or read .ai-shared/probes/
+curl -s http://127.0.0.1:8095/api/probes | python3 -m json.tool   # or read $SUPPORT/.ai-shared/probes/ (Step 0)
 ```
 
 ## Step 0 — resolve paths
 
-The probe file goes in the library; the calibration tools live in the meta-skills checkout.
+The probe file goes in the library's support folder; the calibration tools live in the meta-skills checkout.
 
 ```bash
 MS="${METASKILLS_HOME:-$HOME/meta-skills}"
-LIB="$(node "$MS/cli.mjs" library:path)"
+SUPPORT="$(node "$MS/cli.mjs" library:path --support)"   # the folder that holds .ai-shared/
 ```
 
 `repos:` below takes repo keys from the hub's Settings → Repositories.
 
 ## Step 2 — write the file
 
-One file, `$LIB/.ai-shared/probes/<name>.test.md`. Any other extension is a parse error, not a skip.
+One file, `$SUPPORT/.ai-shared/probes/<name>.test.md`. Any other extension is a parse error, not a skip.
 
 ````markdown
 ---

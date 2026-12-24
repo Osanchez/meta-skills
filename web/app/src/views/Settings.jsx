@@ -1,14 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useApi } from '../useApi.js';
 import { Card, SectionTitle, Pill, Empty, Loading, ErrorNote } from '../components/ui.jsx';
 import { HarnessBadge, HarnessLogo } from '../components/HarnessBadge.jsx';
 import { useProviders, loadProviders } from '../hooks/useProviders.js';
-import { EFFORTS, effectiveJob, modelOptions, modelProblem, missingKeysText, SANDBOX_MEANING } from '../providerJobs.js';
+import {
+  EFFORTS, effectiveJob, modelOptions, modelProblem, missingKeysText, SANDBOX_MEANING,
+  jobPatch, localRunnerOn, localStatusView, selectedRunner,
+} from '../providerJobs.js';
 import { DataTable } from '../components/DataTable.jsx';
 import { RepositoriesCard } from '../components/RepoSettings.jsx';
 import { VersionsCard, LibraryRootCard } from '../components/MachineSettings.jsx';
-import { withoutLegacyRows } from '../usageView.js';
+import { listPriceText, planOnly, planSentence, spendView, withoutLegacyRows } from '../usageView.js';
 import { formatDate, formatTimestamp, formatUtc, browserTimeZone, timeZoneOptions, setDisplayTimeZone } from '../time.js';
 
 const fmt = (n) => (n == null ? '—' : Number(n).toLocaleString());
@@ -47,53 +50,55 @@ const JOB_HELP = {
  * One row of the per-job table: provider, model and effort for one job. A provider with no key can
  * still be chosen (it shows "no key"; the job then fails with a message naming the key to add).
  * OpenRouter has no default models, so choosing it asks for a model id before anything is saved.
+ * With a `runner` the job runs in that program on this Mac, and only its own keys are written.
  */
-function JobRow({ job, specs, registry, reload }) {
-  const cur = effectiveJob(job, specs, registry);
+function JobRow({ job, specs, registry, runner = null, reload }) {
+  const cur = runner ? { provider: runner.id, ...runner.jobs[job] } : effectiveJob(job, specs, registry);
   const [st, save] = useSaver(reload);
   const [pending, setPending] = useState(null); // { provider } staged until a model id is typed
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState(null); // null = show the saved model
   const [problem, setProblem] = useState('');
   const providerId = pending?.provider ?? cur.provider;
-  const prov = registry.providers.find((p) => p.id === providerId);
+  const prov = runner ?? registry.providers.find((p) => p.id === providerId);
   const options = modelOptions(prov, job);
   const model = pending ? '' : cur.model;
   const known = options.some((m) => m.id === model);
   const text = draft ?? model ?? '';
   const needsText = pending || typing || options.length === 0 || (model && !known);
-  const set = (patch) => save(() => api.updateSettings(patch));
-  const key = (f) => `models.${job}.${f}`;
+  const set = (fields) => save(() => api.updateSettings(jobPatch(job, fields, runner)));
 
   const chooseProvider = (id) => {
     if (id === cur.provider && !pending) return;
     const target = registry.providers.find((p) => p.id === id);
     const fallback = modelOptions(target, job).find((m) => m.id === target?.jobDefaults?.[job]) ?? modelOptions(target, job)[0];
     setProblem(''); setTyping(false); setDraft(null);
-    if (fallback) { setPending(null); set({ [key('provider')]: id, [key('model')]: fallback.id }); }
+    if (fallback) { setPending(null); set({ provider: id, model: fallback.id }); }
     else { setPending({ provider: id }); setDraft(''); }
   };
   const saveText = () => {
     const bad = modelProblem(prov, job, text);
     if (bad) { setProblem(bad); return; }
     setProblem('');
-    set({ [key('provider')]: providerId, [key('model')]: text.trim() });
+    set({ provider: providerId, model: text.trim() });
     setPending(null); setTyping(false); setDraft(null);
   };
 
   return (
-    <tr className="border-t border-hair align-top">
-      <td className="py-2 pr-3">
+    <tr className="block border-t border-hair py-2 align-top md:table-row md:py-0">
+      <td className="block py-1 md:table-cell md:py-2 md:pr-3">
         <div className="text-sm text-ink">{job}</div>
-        <div className="max-w-[16rem] text-[11px] text-muted">{JOB_HELP[job]}</div>
+        <div className="md:max-w-[16rem] text-[11px] text-muted">{JOB_HELP[job]}</div>
       </td>
-      <td className="py-2 pr-3">
-        <select className="field !py-1.5" aria-label={`${job} provider`} value={providerId} onChange={(e) => chooseProvider(e.target.value)}>
-          {registry.providers.map((p) => <option key={p.id} value={p.id}>{p.label}{p.keySet ? '' : ' (no key)'}</option>)}
-        </select>
-        {prov && !prov.keySet ? <div className="mt-1"><Pill tone="warn" title={`${prov.keyEnv} is not set. Add it under Credentials.`}>no key</Pill></div> : null}
+      <td className="block py-1 md:table-cell md:py-2 md:pr-3">
+        {runner ? <div className="whitespace-nowrap py-1.5 text-sm text-ink">{runner.program}</div> : (
+          <select className="field !py-1.5" aria-label={`${job} provider`} value={providerId} onChange={(e) => chooseProvider(e.target.value)}>
+            {registry.providers.map((p) => <option key={p.id} value={p.id}>{p.label}{p.keySet ? '' : ' (no key)'}</option>)}
+          </select>
+        )}
+        {!runner && prov && !prov.keySet ? <div className="mt-1"><Pill tone="warn" title={`${prov.keyEnv} is not set. Add it under Credentials.`}>no key</Pill></div> : null}
       </td>
-      <td className="py-2 pr-3">
+      <td className="block py-1 md:table-cell md:py-2 md:pr-3">
         {needsText ? (
           <div>
             <div className="flex items-center gap-1.5">
@@ -109,7 +114,7 @@ function JobRow({ job, specs, registry, reload }) {
           </div>
         ) : (
           <select className="field !py-1.5" aria-label={`${job} model`} value={model || ''}
-            onChange={(e) => { if (e.target.value === '__other') { setDraft(model || ''); setTyping(true); } else set({ [key('model')]: e.target.value }); }}>
+            onChange={(e) => { if (e.target.value === '__other') { setDraft(model || ''); setTyping(true); } else set({ model: e.target.value }); }}>
             {!model ? <option value="">Choose a model</option> : null}
             {options.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             <option value="__other">Other…</option>
@@ -119,39 +124,139 @@ function JobRow({ job, specs, registry, reload }) {
           <div className="mt-1 text-[11px] text-muted">Models flagged as unable to use tools are not listed.</div>
         ) : null}
       </td>
-      <td className="py-2 pr-3">
-        <select className="field !py-1.5" aria-label={`${job} effort`} value={cur.effort} onChange={(e) => set({ [key('effort')]: e.target.value })}>
+      <td className="block py-1 md:table-cell md:py-2 md:pr-3">
+        <select className="field !py-1.5" aria-label={`${job} effort`} value={cur.effort} onChange={(e) => set({ effort: e.target.value })}>
           {EFFORTS.map((e) => <option key={e} value={e}>{e}</option>)}
         </select>
       </td>
-      <td className="py-2 text-right"><Status s={st} /></td>
+      <td className="block md:table-cell md:py-2 md:text-right"><Status s={st} /></td>
     </tr>
   );
 }
 
-/** Per-job provider, model and effort. Each write is one PATCH /api/settings of models.<job>.* keys. */
-function JobModelsCard({ settings, reload }) {
+/** A job the program on this Mac cannot run. */
+function BlockedJobRow({ job }) {
+  return (
+    <tr className="block border-t border-hair py-2 align-top md:table-row md:py-0">
+      <td className="block py-1 md:table-cell md:py-2 md:pr-3">
+        <div className="text-sm text-ink">{job}</div>
+        <div className="md:max-w-[16rem] text-[11px] text-muted">{JOB_HELP[job]}</div>
+      </td>
+      <td className="block py-1 text-xs text-muted md:table-cell md:py-2 md:pr-3" colSpan={4}>Needs an API key. Skill tests are off while this box is checked.</td>
+    </tr>
+  );
+}
+
+/** Text with `commands` in backticks shown as code. */
+const withCode = (text) => text.split('`').map((part, i) => (i % 2 ? <code key={i} className="break-words text-ink">{part}</code> : part));
+
+/** The checkbox, the choice of program and its status line. Plain props in, `set(patch)` out. */
+export function LocalRunnerView({ local, pinnedBy = null, status, error, checking, justChecked = false, set, onCheck, saver }) {
+  const on = local.enabled === true;
+  const runner = selectedRunner({ local });
+  const view = on ? localStatusView(status, runner, error) : null;
+  return (
+    <div className="mt-3 rounded-xl2 border border-hair bg-panel p-3" data-testid="local-runner">
+      <div className="flex items-start gap-3">
+        <span className="mt-1"><input id="local-runner-on" type="checkbox" checked={on} disabled={Boolean(pinnedBy)}
+          aria-describedby="local-runner-help" onChange={(e) => set({ 'localRunner.enabled': e.target.checked })} /></span>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="local-runner-on" className="cursor-pointer text-sm text-ink">Use the program on this Mac instead of an API key</label>
+            {saver}
+          </div>
+          <p id="local-runner-help" className="mt-0.5 text-[11px] text-muted">
+            Runs on your Claude or ChatGPT plan and counts toward its limits. Uncheck to use the API keys under Credentials.
+          </p>
+          {pinnedBy ? <p className="mt-1 text-[11px] text-warn">{pinnedBy} is set in the environment, so it decides this.</p> : null}
+        </div>
+      </div>
+      {on ? (
+        <div className="mt-3 border-t border-hair pt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="local-runner-program" className="text-sm text-ink">Program</label>
+            <select id="local-runner-program" className="field !w-auto !py-1.5" value={runner?.harness ?? ''}
+              onChange={(e) => set({ 'localRunner.harness': e.target.value })}>
+              {runner ? null : <option value="" disabled>Choose a program</option>}
+              {local.runners.map((r) => <option key={r.harness} value={r.harness}>{r.program}</option>)}
+            </select>
+            {/* aria-disabled, not disabled: a disabled button would drop the keyboard focus. */}
+            <button type="button" className="btn !px-3 !py-1.5" aria-disabled={checking} onClick={() => { if (!checking) onCheck(); }}>
+              {checking ? 'Checking…' : 'Check again'}
+            </button>
+          </div>
+          <p role="status" data-state={view.state} className={`mt-2 text-xs ${view.state === 'ready' ? 'text-ok' : view.state === 'problem' ? 'text-warn' : 'text-muted'}`}>
+            {withCode(view.text)}{justChecked && !checking ? ' Checked just now.' : null}
+          </p>
+          {runner?.harness === 'codex' ? (
+            <p className="mt-1 text-[11px] text-muted" data-testid="codex-terms">OpenAI&apos;s terms do not clearly cover this use of Codex on a ChatGPT plan.</p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Loads the helper's status while the box is checked, and saves `localRunner.*` keys only. */
+function LocalRunnerBox({ local, spec, reload }) {
+  const on = local.enabled === true;
+  const helper = useApi(() => (on ? api.localRunner() : Promise.resolve(null)), [on]);
+  const [st, save] = useSaver(reload);
+  // The helper may answer from a short cache, so an unchanged result still says the check was made.
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (!asked || helper.loading) return undefined;
+    const timer = setTimeout(() => setAsked(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [asked, helper.loading]);
+  return (
+    <LocalRunnerView local={local} pinnedBy={spec?.envPinned ? spec.envVar : null}
+      status={helper.data} error={helper.error} checking={helper.loading} justChecked={asked}
+      onCheck={() => { setAsked(true); helper.reload(); }}
+      set={(patch) => save(() => api.updateSettings(patch))} saver={<Status s={st} />} />
+  );
+}
+
+/**
+ * Per-job provider, model and effort. Each write is one PATCH /api/settings of models.<job>.* keys, or
+ * of localRunner.* keys while the program on this Mac is selected.
+ */
+export function JobModelsCard({ settings, reload }) {
   const { data: registry } = useProviders();
   const specs = settings?.settings;
   if (!registry || !specs) return <Card><SectionTitle>Models</SectionTitle><Loading label="Loading providers…" /></Card>;
   const banner = missingKeysText(specs, registry);
+  const local = localRunnerOn(registry);
+  const runner = local ? selectedRunner(registry) : null;
+  // The registry carries what each program would run with, so it is read again after every write.
+  const refresh = () => { reload(); loadProviders({ fresh: true }); };
   return (
     <Card>
       <SectionTitle>Models</SectionTitle>
       <p className="mt-2 text-sm text-muted">
-        Pick the provider, model and effort for each job. The agent job runs the live evaluation trials; results are
-        kept separate for each provider, model and loop version and are never pooled.
+        {local ? 'Pick the model and effort for each job. They are kept apart from the ones used with an API key.' : (
+          <>Pick the provider, model and effort for each job. The agent job runs the live evaluation trials; results are
+          kept separate for each provider, model and loop version and are never pooled.</>
+        )}
       </p>
+      {registry.local ? <LocalRunnerBox local={registry.local} spec={specs['localRunner.enabled']} reload={refresh} /> : null}
       {banner ? (
         <div className="mt-3 rounded-lg border border-hair-strong bg-warn-soft p-2 text-xs text-warn" data-testid="missing-keys">{banner}</div>
       ) : null}
       <div className="mt-3 overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead><tr className="text-[11px] uppercase tracking-wide text-muted">
+        {/* Below md each job is a stack of its fields: four columns leave no room to read a model name. */}
+        <table className="block w-full text-left text-xs md:table">
+          <thead className="hidden md:table-header-group"><tr className="text-[11px] uppercase tracking-wide text-muted">
             <th className="pb-1 pr-3 font-normal">Job</th><th className="pb-1 pr-3 font-normal">Provider</th>
             <th className="pb-1 pr-3 font-normal">Model</th><th className="pb-1 pr-3 font-normal">Effort</th><th />
           </tr></thead>
-          <tbody>{registry.jobs.map((job) => <JobRow key={job} job={job} specs={specs} registry={registry} reload={reload} />)}</tbody>
+          <tbody className="block md:table-row-group">
+            {registry.jobs.map((job) => {
+              if (!local) return <JobRow key={job} job={job} specs={specs} registry={registry} reload={refresh} />;
+              if (!runner?.jobs[job]) return <BlockedJobRow key={job} job={job} />;
+              return <JobRow key={`${runner.id}:${job}`} job={job} specs={specs} registry={registry} runner={runner} reload={refresh} />;
+            })}
+          </tbody>
         </table>
       </div>
       <SandboxLine value={specs['evaluation.sandbox']?.value} />
@@ -358,7 +463,8 @@ function ExploreToggleRow({ k, spec, reload }) {
 }
 
 /** One section for authoring.explore: the five switches the server lets the UI write. */
-function ExploreCard({ settings, reload }) {
+export function ExploreCard({ settings, reload }) {
+  const local = localRunnerOn(useProviders().data);
   const S = (k) => settings?.[`authoring.explore.${k}`];
   const [st, save] = useSaver(reload);
   if (!S('enabled')) return null;
@@ -369,6 +475,7 @@ function ExploreCard({ settings, reload }) {
       <SectionTitle info="Before a skill is drafted, a read-only agent looks through your registered repos so the draft is checked against real code. Listing a repo in Settings is consent to send excerpts of its code to the configured provider. Each exploration is an extra paid model call, counted against the monthly cap. Review shows what it found on every draft.">
         Explore repos before drafting
       </SectionTitle>
+      {local ? <p className="mt-2 text-xs text-warn" data-testid="explore-skipped">Skipped while the program on this Mac is used.</p> : null}
       <div className="mt-3 space-y-3">
         <ExploreToggleRow k="authoring.explore.enabled" spec={S('enabled')} reload={reload} />
         <div className="border-t border-hair pt-3">
@@ -449,6 +556,7 @@ const BASIS_LABEL = {
   reported: ['reported', 'ok', 'The provider reported what this call cost.'],
   measured: ['measured', 'ok', 'The legacy Claude Code CLI reported this cost, so it is the real charge.'],
   estimated: ['estimated', 'muted', 'Tokens times the configured rate, because this call reported no cost.'],
+  plan: ['plan', 'ok', 'Ran in a program on this Mac, on your plan. Nothing was billed.'],
   credits: ['credits', 'warn', 'Kiro bills in credits and publishes no dollar rate, so this stays in credits.'],
 };
 
@@ -522,20 +630,21 @@ function usageModelColumns(maxModelCalls) {
     { id: 'tokens', label: 'Tokens', width: 90, filter: 'range', value: (mm) => mm.total || null,
       render: (mm) => <span title={mm.inputCost != null ? `${usd(mm.inputCost)} in / ${usd(mm.outputCost)} out` : ''}>{mm.total ? compact(mm.total) : '—'}</span>, className: 'tabular-nums text-muted' },
     {
-      id: 'cost', label: 'Cost', width: 120, value: (mm) => mm.cost ?? mm.credits ?? null,
+      id: 'cost', label: 'Cost', width: 120, value: (mm) => mm.cost ?? mm.credits ?? (planOnly(mm) ? 0 : null),
       render: (mm) => (
         <span className="whitespace-nowrap">
-          <strong className="tabular-nums text-ink">{mm.cost != null ? money(mm.cost) : mm.credits != null ? `${mm.credits} cr` : '—'}</strong>
+          <strong className="tabular-nums text-ink">{mm.cost != null ? money(mm.cost) : mm.credits != null ? `${mm.credits} cr` : planOnly(mm) ? '$0' : '—'}</strong>
+          {planOnly(mm) ? <div className="text-[10px] text-muted">{mm.planListUsd != null ? `${listPriceText(mm.planListUsd)} at API prices` : 'no list price'}</div> : null}
           {mm.inputPer1M != null ? <div className="text-[10px] text-muted">${mm.inputPer1M}/${mm.outputPer1M} per 1M</div> : null}
         </span>
       ),
     },
-    { id: 'basis', label: 'Basis', width: 110, filter: 'values', defaultFilter: true, title: 'Where the cost comes from: reported by the provider, legacy Kiro credits, or estimated from configured rates.',
+    { id: 'basis', label: 'Basis', width: 110, filter: 'values', defaultFilter: true, title: 'Where the cost comes from: reported by the provider, your plan, legacy Kiro credits, or estimated from configured rates.',
       value: (mm) => basis(mm)[0], render: (mm) => { const [l, t, h] = basis(mm); return <Pill tone={t} title={h}>{l}</Pill>; } },
   ];
 }
 
-function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) {
+export function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) {
   // Legacy (Claude Code, Kiro) and unknown rows are not listed; the server still counts them.
   const usage = withoutLegacyRows(rawUsage);
   if (!usage) return null;
@@ -544,6 +653,8 @@ function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) 
   const maxCalls = Math.max(...harnessRows.map((p) => p.calls), 1);
   const maxModelCalls = Math.max(...models.map((m) => m.calls), 1);
   const nothing = usage.calls === 0;
+  const plan = planSentence(usage);
+  const spend = spendView(usage);
 
   return (
     <Card>
@@ -565,10 +676,9 @@ function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) 
         <Tile label={`Calls · ${usage.periodLabel}`} value={fmt(usage.calls)} sub={usage.unknownCostCalls ? `${usage.unknownCostCalls} with unknown cost` : null} />
         <Tile label="Tokens" value={compact(usage.totalTokens || (usage.inputTokens + usage.outputTokens))}
           sub={`${compact(usage.inputTokens)} in · ${compact(usage.outputTokens)} out`} />
-        {/* Separate tiles, never one sum: a prediction must not carry a receipt's authority. */}
-        <Tile label="Reported / measured cost" value={usage.measuredCostUsd != null ? money(usage.measuredCostUsd) : '—'}
-          sub={usage.estimatedOnlyCostUsd != null ? `+ ~${money(usage.estimatedOnlyCostUsd)} estimated (${usage.estimatedCalls} calls)` : usage.measuredCalls ? `${usage.measuredCalls} calls` : 'none this period'} />
+        <Tile label="Spent" value={spend.usd === null ? '—' : spend.usd === 0 ? '$0' : spend.usd < 0.01 ? '<$0.01' : money(spend.usd)} sub={spend.note} />
       </div>
+      {plan ? <p className="mt-3 text-sm text-muted" data-testid="plan-usage">{plan}</p> : null}
 
       {/* Budgets are monthly and per provider, so they ignore the period buttons above. They have
           their own card (Monthly budgets), where they can be set. */}
@@ -586,7 +696,7 @@ function UsageCard({ usage: rawUsage, period, onPeriod, provider, onProvider }) 
                       <div className="flex items-center justify-between gap-2 text-sm">
                         <HarnessBadge id={p.provider} />
                         <span className="text-xs tabular-nums text-muted">
-                          <strong className="text-ink">{p.usd != null ? money(p.usd) : p.credits != null ? `${p.credits} cr` : '—'}</strong>
+                          <strong className="text-ink">{p.usd != null ? money(p.usd) : p.credits != null ? `${p.credits} cr` : planOnly(p) ? '$0' : '—'}</strong>
                           {p.usd != null && p.credits != null ? ` · ${p.credits} cr` : ''} · {p.calls} calls
                         </span>
                       </div>

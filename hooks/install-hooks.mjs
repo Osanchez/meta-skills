@@ -87,15 +87,14 @@ export function uninstall({ settingsPath } = {}) {
 /**
  * Install the capture hooks unless they are already there or the user has opted out.
  *
- * Capture is the foundation the whole pipeline sits on: with no hooks there are no sessions, so
- * clustering has nothing to cluster and authoring can never propose anything. Leaving it as a
- * manual step meant a working install could sit there recording nothing, with the only evidence a
- * grey dot in the navbar. So the command center turns it on when it starts.
+ * The hooks are an optional extra: the hub records sessions by reading the agents' own files
+ * (lib/capture/scan.mjs). The hub calls this when it starts, and it does nothing unless
+ * `capture.autoInstall` is on, which it is not by default.
  *
  * Two constraints this respects, because it writes to a file OUTSIDE the repo
  * (`~/.claude/settings.json`):
  *
- *   - Opt-out is honoured: `capture.autoInstall: false` in the metaskills config disables it, and
+ *   - Opt-out is honoured even with `capture.autoInstall` on:
  *     an explicit `npm run ms:capture:uninstall` is NOT undone on the next start — the uninstall
  *     records the opt-out so restarting the service cannot silently re-enable it.
  *   - It is idempotent and reports what it did, rather than editing settings silently.

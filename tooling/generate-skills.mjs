@@ -14,10 +14,11 @@ import { existsSync, statSync } from 'fs';
 import { join, resolve, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'crypto';
-import { resolveRepos, REPO_ROOT } from './generate-bootstrap.mjs';
+import { SUPPORT_ROOT } from '../lib/roots.mjs';
+import { resolveRepos } from './generate-bootstrap.mjs';
 import { repoProjection } from './installs-lib.mjs';
 
-export const SKILLS_SRC = join(REPO_ROOT, '.ai-shared/skills');
+export const SKILLS_SRC = join(SUPPORT_ROOT, '.ai-shared/skills');
 
 // The IDE skill directories each repo gets a projected copy in. Claude Code autoloads
 // .claude/skills natively; the other two are physical parity copies (Cursor/Kiro have no skills
@@ -42,7 +43,8 @@ function parseArgs(argv) {
 export async function canonicalSkillNames() {
   if (!existsSync(SKILLS_SRC)) return [];
   return (await readdir(SKILLS_SRC, { withFileTypes: true }))
-    .filter(e => e.isDirectory())
+    // A domain library's folder here holds contracts and tests only; those are never projected.
+    .filter(e => e.isDirectory() && existsSync(join(SKILLS_SRC, e.name, 'SKILL.md')))
     .map(e => e.name)
     .sort();
 }

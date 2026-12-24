@@ -2,11 +2,12 @@ import { lazy, Suspense, useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { useTheme } from './theme.js';
 import { useApi } from './useApi.js';
-import { api } from './api.js';
+import { api, CAPTURE_CHANGED } from './api.js';
 import { Loading } from './components/ui.jsx';
 import { setDisplayTimeZone, useDisplayTimeZone } from './time.js';
 import { useProviders } from './hooks/useProviders.js';
-import { missingKeysText } from './providerJobs.js';
+import { captureHealthText } from './reviewTerms.js';
+import { missingKeysText, localRunnerOn, localStatusView, selectedRunner } from './providerJobs.js';
 
 // Route-level code splitting: one chunk per view, loaded on first visit. The single bundle had
 // grown to ~548 kB (react-markdown alone is a large share, and only two views use it) — every
@@ -40,26 +41,32 @@ function SkillRedirect() {
 }
 
 function HealthDots() {
-  const { data } = useApi(() => api.health(), []);
+  const { data, reload } = useApi(() => api.health(), []);
+  useEffect(() => {
+    window.addEventListener(CAPTURE_CHANGED, reload);
+    return () => window.removeEventListener(CAPTURE_CHANGED, reload);
+  }, [reload]);
   const settings = useApi(() => api.settings(), []);
   const providers = useProviders().data;
+  const local = localRunnerOn(providers);
+  const helper = useApi(() => (local ? api.localRunner() : Promise.resolve(null)), [local]);
   if (!data) return null;
   // Which key each job actually needs, from the saved per-job providers and the registry's key flags.
   const keyProblem = settings.data?.settings && providers ? missingKeysText(settings.data.settings, providers) : null;
+  const runner = selectedRunner(providers);
+  const program = local ? localStatusView(helper.data, runner, helper.error) : null;
   // Only the two inputs the pipeline cannot run without, and that nothing else on screen reports.
   // `scheduler` and `delivery` were dropped: the Schedules page already shows per-job state far more
   // usefully than one aggregate dot, and the GitHub token is a Settings concern that matters at the
   // moment you open a PR, not on every page. A always-visible light that nobody acts on is noise,
   // and noise next to a real signal makes the real signal easier to miss.
   const items = [
-    ['capture', data.capture?.enabled,
-      data.capture?.enabled
-        ? 'Session capture hooks are installed — work is being recorded for the pipeline.'
-        : 'Capture hooks are NOT installed, so nothing is being recorded. Run: npm run ms:capture:install'],
+    ['capture', data.capture?.enabled, captureHealthText(data.capture)],
     ['providers', providers && settings.data?.settings ? !keyProblem : null,
       !providers || !settings.data?.settings ? 'Checking which provider keys are set.'
         : keyProblem ?? 'Every job uses a provider whose API key is set.'],
   ];
+  if (program) items[1] = ['providers', program.state === 'ready', `Model jobs run in ${runner?.program ?? 'a program'} on this Mac. ${program.text}`];
   return (
     <div className="hidden md:flex items-center gap-2">
       {items.map(([label, on, title]) => (
