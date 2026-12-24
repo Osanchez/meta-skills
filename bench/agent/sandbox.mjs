@@ -14,7 +14,10 @@
  * `setpriv`, so files the app uid owns, such as `.env` mode 0600, the app dir and the server's
  * /proc/<pid>/environ are unreadable). uid mode is the container default (lib/config.mjs) and FAILS
  * CLOSED: when the switch is unavailable (setpriv missing, EPERM, uid unusable) commands return an
- * error and `check()` reports the cause; there is no fallback to 'basic'. The agent uid shares the
+ * error and `check()` reports the cause; there is no fallback to 'basic'. The same goes for a mount
+ * that ignores file owners (a Mac folder in OrbStack): `check()` proves on a real 0600 file in the state
+ * dir, and on the env files that hold the keys, that the agent uid is kept out, and refuses otherwise.
+ * The agent uid shares the
  * server's gid and runs with umask 002; the per-trial dirs it needs are made group-shared by
  * shareForAgent().
  *
@@ -23,14 +26,24 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, lstatSync, readdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, lstatSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { APP_ROOT, STATE_DIR } from '../../lib/paths.mjs';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 600_000;
 export const OUTPUT_CAP_BYTES = 30 * 1024;
 const DEFAULT_AGENT_ID = 2000;
+const UNSAFE_MOUNT = 'this folder mount ignores file owners, so the agent could read your keys; refusing to run';
+const notMade = (why) => `${UNSAFE_MOUNT} (the check could not be made: ${why})`;
+
+/** The files that hold provider keys: the env file (same rule as ENV_PATH in lib/secrets.mjs) and the checkout's .env. */
+function defaultKeyFiles(parentEnv) {
+  const own = join(APP_ROOT, '.env');
+  return [...new Set([parentEnv.METASKILLS_ENV_FILE ? resolve(parentEnv.METASKILLS_ENV_FILE) : own, own])];
+}
 
 /** The variables the eval harness sets on purpose (evalSafetyEnv, standInEnv); they pass through. */
 const SAFETY_PASSTHROUGH = /^(?:GH_CONFIG_DIR|GIT_CONFIG_COUNT|GIT_CONFIG_(?:KEY|VALUE)_\d+|GIT_SSH_COMMAND|METASKILLS_INTEGRATIONS_(?:OFFLINE|STUB|STUB_FAIL)|METASKILLS_STANDIN_(?:RESPONSES|CALLS))$/;
@@ -158,9 +171,11 @@ export function shareForAgent(roots, { tmpRoot = tmpdir() } = {}) {
  * @param {string} [o.home]       per-trial HOME
  * @param {string} [o.cwd]        default working directory (the worktree)
  * @param {number} [o.serverGid]  the server's gid, which the agent shares (default process.getgid())
+ * @param {string} [o.stateDir]   where the file-owner probe is written (default STATE_DIR)
+ * @param {string[]} [o.keyFiles] files the agent must not be able to open (default: the env files)
  * @param {Function} [o.spawnFn] [o.spawnSyncFn]  injected for tests
  */
-export function createSandbox({ config = {}, parentEnv = process.env, home, cwd, serverGid = process.getgid?.(), spawnFn = spawn, spawnSyncFn = spawnSync } = {}) {
+export function createSandbox({ config = {}, parentEnv = process.env, home, cwd, serverGid = process.getgid?.(), stateDir = STATE_DIR, keyFiles = defaultKeyFiles(parentEnv), spawnFn = spawn, spawnSyncFn = spawnSync } = {}) {
   const requested = isUidSandbox(config) ? 'uid' : 'basic';
   const env = buildSandboxEnv(parentEnv, { home });
   const uid = numericId(parentEnv.METASKILLS_AGENT_UID);
@@ -168,7 +183,51 @@ export function createSandbox({ config = {}, parentEnv = process.env, home, cwd,
   const warnings = [];
   let checked = null; // null = not probed yet
 
-  /** uid mode only: can the switch be made? Runs the exact wrapper on `true`, once. */
+  /**
+   * Do file owners count in the state dir? Writes a random 0600 file there and tries to read it as the
+   * agent uid. Only an explicit "Permission denied" from `cat` passes; anything else, including a probe
+   * that could not be made, is refused. The file is removed on every path. Returns null or the error.
+   */
+  function probeFileOwners() {
+    const file = join(stateDir, `.sandbox-probe-${randomBytes(12).toString('hex')}`);
+    let error = null;
+    try {
+      writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
+      const [bin, args] = uidArgv('cat', [file], { uid, gid });
+      const r = spawnSyncFn(bin, args, { cwd: '/', env: { ...env, LC_ALL: 'C' }, encoding: 'utf8', timeout: 10_000 });
+      if (r.error) error = notMade(r.error.code || 'cat did not start');
+      else if (r.status === 0) error = UNSAFE_MOUNT;
+      else if (r.status !== 1 || !/^cat: .*: Permission denied$/m.test(String(r.stderr || ''))) error = notMade(`cat exited with status ${r.status}`);
+    } catch (e) {
+      error = notMade(e.code || 'unexpected error');
+    } finally {
+      try { rmSync(file, { force: true }); } catch (e) { error ??= notMade(`the test file was not deleted, ${e.code}`); }
+    }
+    return error;
+  }
+
+  /**
+   * Can the agent uid open a real key file? They may sit on another mount than the state dir. `head -c 0`
+   * opens the file and reads nothing. A file that does not exist is skipped; only an explicit
+   * "Permission denied" passes. Returns null or the error, which names the path and never the content.
+   */
+  function probeKeyFiles() {
+    for (const file of keyFiles) {
+      try {
+        try { statSync(file); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        const [bin, args] = uidArgv('head', ['-c', '0', file], { uid, gid });
+        const r = spawnSyncFn(bin, args, { cwd: '/', env: { ...env, LC_ALL: 'C' }, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'ignore', 'pipe'] });
+        if (r.error) return notMade(`${file}: ${r.error.code || 'head did not start'}`);
+        if (r.status === 0) return `${UNSAFE_MOUNT} (it can open ${file})`;
+        if (r.status !== 1 || !/^head: .*: Permission denied$/m.test(String(r.stderr || ''))) return notMade(`${file}: head exited with status ${r.status}`);
+      } catch (e) {
+        return notMade(`${file}: ${e.code || 'unexpected error'}`);
+      }
+    }
+    return null;
+  }
+
+  /** uid mode only: can the switch be made (the exact wrapper on `true`), and are the keys out of reach? Once. */
   function check() {
     if (requested !== 'uid') return { ok: true, error: null };
     if (checked) return checked;
@@ -180,6 +239,10 @@ export function createSandbox({ config = {}, parentEnv = process.env, home, cwd,
       const r = spawnSyncFn(bin, args, { env, encoding: 'utf8', timeout: 10_000 });
       if (r.error) error = r.error.code === 'ENOENT' ? 'setpriv is not installed' : r.error.message;
       else if (r.status !== 0) error = String(r.stderr || '').trim().split('\n')[0] || `setpriv exited with status ${r.status}`;
+    }
+    if (!error) {
+      const unsafe = probeFileOwners() ?? probeKeyFiles();
+      if (unsafe) return (checked = { ok: false, error: `sandbox 'uid' unavailable: ${unsafe}` });
     }
     checked = error ? { ok: false, error: `sandbox 'uid' unavailable (${error}); refusing to run agent commands without it` } : { ok: true, error: null };
     return checked;

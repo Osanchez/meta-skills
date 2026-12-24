@@ -4,11 +4,12 @@
  * (lib/session-facets.mjs), and the pipeline no longer reads MCP calls out of the capture log.
  */
 
-import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { sendJson, HttpError } from '../http-util.mjs';
 import { readNdjson, listDir, readJson } from '../../lib/store.mjs';
-import { DROPPED_LOG_PATH, REPO_ROOT, SESSIONS_FINALIZED_DIR, AI_SHARED_DIR, SKILLS_DIR } from '../../lib/paths.mjs';
+import { DROPPED_LOG_PATH, REPO_ROOT, SESSIONS_FINALIZED_DIR, AI_SHARED_DIR } from '../../lib/paths.mjs';
+import { listSkills } from '../../lib/skill-locator.mjs';
 import { loadFinalizedSessions } from '../../lib/cluster.mjs';
 import { listCandidates } from '../../lib/candidates.mjs';
 import { detectDeadSkills } from '../../lib/context-signals.mjs';
@@ -151,23 +152,20 @@ export function registerMetricsRoutes(router) {
 
   router.get('/api/metrics/skills', async (req, res) => {
     const scores = existsSync(SKILL_SCORES_PATH) ? JSON.parse(readFileSync(SKILL_SCORES_PATH, 'utf8')) : {};
-    const names = existsSync(SKILLS_DIR)
-      ? readdirSync(SKILLS_DIR, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-      : Object.keys(scores);
+    const library = listSkills();
 
     // Computed per request. It is free — no agent, no model, just re-reading files — and a cached
     // quality number is how the dashboard came to disagree with every other page in the app.
     const live = new Map();
-    for (const name of names) {
+    for (const { name, dir } of library) {
       try {
-        const dir = join(SKILLS_DIR, name);
         live.set(name, combinedScore(await runGates(dir, name), readTier3Result(name)));
       } catch { /* an unreadable skill reports null rather than a fabricated score */ }
     }
 
-    const skills = names.map((name) => {
+    const skills = library.map(({ name, dir, domain }) => {
       const s = scores[name] || {};
-      const skillMdPath = join(SKILLS_DIR, name, 'SKILL.md');
+      const skillMdPath = join(dir, 'SKILL.md');
       let description = '';
       let category = 'general';
       let tags = [];
@@ -182,6 +180,7 @@ export function registerMetricsRoutes(router) {
       }
       return {
         name,
+        domain,
         // The COMBINED score, computed live. This used to serve `skill-scores.json` — a cached
         // Structure gate snapshot that averaged 99.5 and was days stale — so the dashboard reported the
         // library as near-perfect while 32 of 36 skills had no test and nothing had been measured.

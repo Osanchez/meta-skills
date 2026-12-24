@@ -10,6 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  skillCallsInStep,
   skillsUsedInSession,
   detectDeadSkills,
 } from '../lib/context-signals.mjs';
@@ -29,6 +30,26 @@ test('skillsUsedInSession observes Skill calls and openskills reads, not a self-
     edit('x.py'),
   ] });
   assert.deepEqual([...skillsUsedInSession(s)].sort(), ['write-regression-probe', 'write-skill-contract']);
+});
+
+test('skillCallsInStep counts a SKILL.md read from the Codex install folders once', () => {
+  for (const dir of ['.agents/skills', '.codex/skills', '.codex/skills/.system']) {
+    const expected = [{ skill: 'demo-skill', via: 'read-skill-md' }];
+    assert.deepEqual(skillCallsInStep(bash(`sed -n '1,200p' ${dir}/demo-skill/SKILL.md`)), expected, dir);
+    assert.deepEqual(skillCallsInStep(bash(`cat "/work/demo/${dir}/demo-skill/SKILL.md"`)), expected, `absolute ${dir}`);
+    assert.deepEqual(skillCallsInStep(edit(`/work/demo/${dir}/demo-skill/SKILL.md`)), expected, `file_path ${dir}`);
+  }
+});
+
+test('skillCallsInStep does not count the canonical copy or a plugin folder', () => {
+  for (const path of [
+    '.ai-shared/skills/demo-skill/SKILL.md',
+    '/work/demo/.ai-shared/skills/demo-skill/SKILL.md',
+    '/work/.codex/plugins/cache/demo/skills/demo-skill/SKILL.md',
+  ]) {
+    assert.deepEqual(skillCallsInStep(bash(`cat ${path}`)), [], path);
+    assert.deepEqual(skillCallsInStep(edit(path)), [], path);
+  }
 });
 
 test('detectDeadSkills excludes skills observed in-window and ignores stale sessions', () => {

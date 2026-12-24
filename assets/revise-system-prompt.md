@@ -19,6 +19,8 @@ revision for a human to review and approve or reject.
 - You will be told your target score (Structure gate, threshold 85/100) and, on a retry, exactly which
   checks failed last time.
 
+{{DECLARATIONS}}
+
 {{DO_NOT_CAPTURE}}
 
 ## Output format

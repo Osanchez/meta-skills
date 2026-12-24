@@ -13,11 +13,12 @@ and measures each skill against runs without it. A person approves every skill b
 
 **capture → cluster → author → gate → review → approve → measure.**
 
-- **Capture.** Claude Code hooks record each session's tool calls (redacted for secrets and PII).
-  Kiro sessions can be imported. These are input sources only; meta-skills does not run either CLI.
+- **Capture.** The hub reads the session files that Claude Code, Codex and Kiro keep, and records the
+  sessions that started in your registered project folders (redacted for secrets and PII).
 - **Cluster.** Sessions are cut into procedure windows, and windows that recur across sessions are
   grouped.
-- **Author.** A model drafts a skill for a cluster, through the Anthropic API by default (or Gemini or OpenRouter).
+- **Author.** A model drafts a skill for a cluster, through the Anthropic API by default (or Gemini,
+  OpenRouter, or the Claude Code or Codex program on your Mac).
 - **Gate.** Schema, references, forbidden strings, tests, contract and structure checks run on the
   draft.
 - **Review.** You read the draft, its gate results and its diff, then approve or reject it.
@@ -83,7 +84,8 @@ model family as the agent it grades. Every result records that (`familyCheck` is
 
 A run in which the agent itself failed (for example, the provider rejected a call) is never
 counted as a measurement, and it blocks approval until the cause is fixed and the tests are rerun.
-You can run a drafted skill's tests from the Review page before approving it.
+You can run a drafted skill's tests from the Review page before approving it. Where agent tests cannot run, you can
+approve without one by giving a reason; the skill is then marked "Not agent-tested".
 
 ## Demo run
 
@@ -144,6 +146,8 @@ cd docker && ./metaskills.sh up
 # http://127.0.0.1:8095/
 ```
 
+macOS with OrbStack: a few folders have to be set first; see [setup](docs/setup.md#orbstack-macos).
+
 Native, with Node 22.13 or newer and git:
 
 ```bash
@@ -152,16 +156,10 @@ cp .env.example .env           # set ANTHROPIC_API_KEY
 npm start                      # http://127.0.0.1:8095/
 ```
 
-Start recording Claude Code sessions (run this on the host, not in the container):
-
-```bash
-npm run ms:capture:install
-# or, for one project only:
-npm run ms:capture:install -- --settings <repo>/.claude/settings.local.json
-```
-
-`ms:capture:install` without `--settings` writes hooks into `~/.claude/settings.json`, so they apply
-to every Claude Code project on the machine. `npm run ms:capture:uninstall` removes them.
+To record sessions, add your project folders in Settings -> Repositories. The hub records the Claude Code,
+Codex and Kiro sessions that started in them, when it starts and every 4 hours. There is nothing to
+install in the agents. The Docker setup on Linux needs one more step; see
+[recording sessions](docs/setup.md#recording-sessions).
 
 More detail: [docs/setup.md](docs/setup.md).
 
@@ -172,15 +170,17 @@ every job.
 
 - Set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (from Google AI Studio) and/or `OPENROUTER_API_KEY`
   either on Settings -> Credentials or in `.env`. Settings is write-only: the key is saved to `.env`
-  and only "set, ends in ..." with the last four characters is shown back. Keys are never logged,
+  (`state/secrets.env` with OrbStack) and only "set, ends in ..." with the last four characters is shown back. Keys are never logged,
   written to state or sent to the UI.
 - Each key is billed by its provider, not by a chat subscription. The Anthropic key is billed to a
   Claude Console organization; some Claude plans include claimable API credits, so check your account.
 - A Claude Code login token is not an API key and will not work here.
 - Use a dedicated key with a low spend limit for skill tests (see the sandbox note in
   [docs/configuration.md](docs/configuration.md#tier-3-sandbox)).
-- Meta-skills does not run Claude Code or Kiro. It only reads their session files and writes their
-  file formats.
+- **No API key?** On a Mac, the hub can run most jobs in your installed Claude Code or Codex program, on your own
+  plan and for your own use only. It is off by default and needs a small helper; see
+  [setup](docs/setup.md#claude-code-or-codex-instead-of-an-api-key). Skill tests and repo exploration still need an
+  API key. Meta-skills never runs Kiro.
 
 Each job has its own provider and model: author, autofix, chat, tests, probes, atlas, summaries,
 judge and agent. Shipped defaults (Anthropic), all configurable per job in Settings or
@@ -207,16 +207,17 @@ counted as free. See [docs/configuration.md](docs/configuration.md).
 | `cli.mjs` | Every command (`serve`, `status`, `ingest`, `gate`, `eval`, ...) |
 | `lib/` | The pipeline: redaction, clustering, authoring, gates, review state machine |
 | `web/` | `node:http` server, API routes, and the Vite/React UI in `web/app/` |
-| `hooks/` | Capture hooks and their installer |
+| `hooks/` | Claude Code capture hooks and their installer, optional |
 | `bench/` | Calibration and Tier-3 runners (lift, regression, routing) |
 | `tooling/` | Skill library tooling: installs, export, validation |
-| `schemas/` | Session source specs (Claude Code, Kiro; Cursor is pending) |
+| `schemas/` | Session source specs (Claude Code, Codex, Kiro; Cursor is pending) |
+| `helper/` | The macOS helper that starts Claude Code or Codex for the hub, optional |
 | `integrations/` | GitHub, Jira and Confluence clients (Python), optional |
 | `templates/library/` | The empty skill library `npm run setup` creates |
 | `tests/` | `node --test` suites on a throwaway library and state dir |
 
-The app, its state (`./state/`, gitignored) and the skill library (a separate git repo with an
-`.ai-shared/` folder) are three different places. See [docs/setup.md](docs/setup.md). Why each
+The app, its state (`./state/`, gitignored) and the skill library (a separate git repo) are three different
+places. The library keeps skills in `.ai-shared/skills/`, or by domain in `<domain>/skills/`. See [docs/setup.md](docs/setup.md). Why each
 piece is shaped as it is: [docs/design-notes.md](docs/design-notes.md).
 
 ## Tests
@@ -230,14 +231,17 @@ library, so a test run never touches your real library or state.
 
 ## Status and limits
 
-- Capture is built for Claude Code hooks. Kiro sessions can be imported. Cursor is documented in
-  `schemas/` but not implemented. Exports cover the harnesses listed by
+- Claude Code, Codex and Kiro sessions are recorded. Cursor sessions are not yet. Only sessions that
+  started in a registered folder are recorded, and a very long one keeps only its newest 2,000 steps.
+  Exports cover the harnesses listed by
   `node tooling/export-skill.mjs --list-harnesses`.
 - Redaction is best effort. Source code, commands and diffs are not redacted and go to the model
   when authoring is on.
 - The judge can share a model family with the agent it grades.
 - Repo-aware drafting sends excerpts of the repos you list to the configured provider, and costs up to the per-exploration cap on top of each draft. Brief candidates do not explore.
 - The Podman path is untested.
+- In OrbStack, skill tests and repo exploration refuse to run, with or without an API key: a folder mounted from a
+  Mac does not keep the agent away from your keys.
 - With the default `basic` sandbox, a Tier-3 agent command can still read `.env` in the mounted
   checkout.
 - Single user, local machine. The server binds to loopback by default.

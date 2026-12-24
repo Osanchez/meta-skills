@@ -11,6 +11,7 @@ export const EXPLORE_REASON_TERMS = {
   no_repos: 'No repos: no registered repo was available to read.',
   model_no_tools: 'Model has no tools: the explorer model cannot read files, so it did not run.',
   sandbox: 'Sandbox unavailable: the safe place the explorer reads files in could not start.',
+  local_executable: 'Not run: exploring repos needs an API key, and the program on this Mac was selected. The draft went on without it.',
   spend_headroom: 'Not enough spend headroom: the monthly cap left too little room for an exploration plus the draft.',
   no_verified_findings: 'No verified findings: the explorer ran, but nothing it reported could be checked against a real file.',
   refusal: 'Refused: the model declined to do the exploration.',

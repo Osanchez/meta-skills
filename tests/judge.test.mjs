@@ -61,3 +61,24 @@ test('calibration: good passes all, bad fails one — else UNCALIBRATED with the
   assert.equal(dead.calibrated, false);
   assert.deepEqual(dead.deadCriteria, ['a']);
 });
+
+test('calibration: a failed call is an error and is not stored; a reply that grades badly is a result', async () => {
+  const c = { name: 'x', task: 't', judge: ['only here'], judgeSamples: { good: 'G', bad: 'B' } };
+  const config = { models: { judge: { provider: 'openrouter', model: 'openai/gpt-5.6-luna' } } };
+  const status = () => judgeCalibrationStatus(c, { provider: 'openrouter', model: 'openai/gpt-5.6-luna' }).status;
+  const pass = async () => JSON.stringify({ criteria: [{ n: 1, pass: true, reason: 'r' }] });
+  const down = async () => { throw new Error('connection refused'); };
+
+  const first = await calibrateJudgeCase(c, { config, chat: down });
+  assert.match(first.error, /good sample: the judge call failed: connection refused/);
+  assert.equal(first.calibrated, undefined);
+  assert.equal(status(), 'unmeasured');
+
+  let n = 0;
+  const second = await calibrateJudgeCase(c, { config, chat: () => (n++ ? down() : pass()) });
+  assert.match(second.error, /bad sample/);
+  assert.equal(status(), 'unmeasured');
+
+  assert.equal((await calibrateJudgeCase(c, { config, chat: pass })).calibrated, false);
+  assert.equal(status(), 'uncalibrated');
+});

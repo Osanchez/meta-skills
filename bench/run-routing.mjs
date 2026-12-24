@@ -19,10 +19,12 @@
  * contract run, because a routing prompt like "ship my branch" will act if it can.
  */
 
-import { readdirSync, mkdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { REPO_ROOT, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { LIVE_SKILLS_DIR } from '../lib/roots.mjs';
+import { evalDir, listSkills } from '../lib/skill-locator.mjs';
 import { discoverContract } from './lib/discover.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
 import { resolveRepo, setupSkills, runAgent, formatSpend } from './run-skill-test.mjs';
@@ -34,20 +36,17 @@ import { emitProgress } from '../lib/tier3-progress.mjs';
 
 export const ROUTING_OWNER = '_library';
 export const ROUTING_DIR = join(BENCH_RESULTS_DIR, '_routing');
-const SKILLS_ROOT = join(REPO_ROOT, '.ai-shared', 'skills');
 
 /** Every canonical skill with a SKILL.md — the library as installed in real use. */
-export function librarySkills(skillsDir = SKILLS_ROOT) {
-  return readdirSync(skillsDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(skillsDir, e.name, 'SKILL.md')))
-    .map((e) => e.name).sort();
+export function librarySkills(skillsDir = LIVE_SKILLS_DIR) {
+  return listSkills(skillsDir).map((s) => s.name);
 }
 
 /** The routing prompts: one per should_fire / must_not_fire line of each selected contract. Pure. */
-export function routingPrompts(skills, { skillsDir = SKILLS_ROOT } = {}) {
+export function routingPrompts(skills, { skillsDir = LIVE_SKILLS_DIR } = {}) {
   const out = [];
   for (const skill of skills) {
-    const { contract } = discoverContract(join(skillsDir, skill));
+    const { contract } = discoverContract(evalDir(skill, skillsDir));
     if (!contract) continue;
     const repo = contract.repos[0] ?? null;
     contract.trigger.should_fire.forEach((prompt, i) => out.push({ skill, prompt, expected: 'fire', id: `${skill}::should-fire-${i + 1}`, repo }));
@@ -78,7 +77,7 @@ async function main() {
   const skipAgent = rest.includes('--skip-agent');
   // The `agent` adapter; --harness names a provider and overrides the agent job's provider.
   const config = getConfig();
-  const adapter = getHarness(flag('--harness', null), { config });
+  const adapter = getHarness(flag('--harness', null), { config, skipAgent });
   const harnessId = adapter.provider;
 
   const library = librarySkills();

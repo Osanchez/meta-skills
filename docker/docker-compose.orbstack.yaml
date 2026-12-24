@@ -1,0 +1,83 @@
+# macOS (OrbStack) override. metaskills.sh adds it last, before docker-compose.local.yaml.
+#
+# A folder mounted from a Mac ignores file owners and modes: every user in the container can read and
+# write whatever the mount allows. So the mounts decide what is protected. The checkout and your projects
+# are read-only; only state/, library/ and the skills repo (METASKILLS_LIBRARY_DIR) can be changed.
+# Every path is the same inside and outside the container.
+#
+# A project outside METASKILLS_REPOS_DIR needs its own line in docker-compose.local.yaml (gitignored).
+# Never mount the rest of ~/.claude or ~/.codex, the helper's folder or the Docker socket.
+services:
+  metaskills:
+    # On demand only: `./metaskills.sh up` starts the hub, and nothing brings it back after a restart.
+    restart: "no"
+    env_file:
+      # METASKILLS_HELPER_TOKEN, written by helper/install.sh.
+      - path: "${HOME}/Library/Application Support/MetaSkillsHelper/helper.env"
+        required: false
+    environment:
+      # Saving a key replaces this file, which needs a writable folder; the checkout's own .env is read-only.
+      METASKILLS_ENV_FILE: "${METASKILLS_APP_DIR:?set it in .env}/state/secrets.env"
+      # Where the session folders below live. HOME is the container's own folder under state/.
+      METASKILLS_HARNESS_HOME: "${HOME}"
+      METASKILLS_HELPER_URL: "http://host.docker.internal:8097"
+      # Approving a skill commits it, and git refuses to commit without a name.
+      GIT_AUTHOR_NAME: "${METASKILLS_GIT_NAME:-meta-skills}"
+      GIT_AUTHOR_EMAIL: "${METASKILLS_GIT_EMAIL:-meta-skills@localhost}"
+      GIT_COMMITTER_NAME: "${METASKILLS_GIT_NAME:-meta-skills}"
+      GIT_COMMITTER_EMAIL: "${METASKILLS_GIT_EMAIL:-meta-skills@localhost}"
+    volumes:
+      # A missing folder is an error (create_host_path: false), never an empty folder made by Docker.
+      - type: bind
+        source: "${METASKILLS_REPOS_DIR:?set it in .env}"
+        target: "${METASKILLS_REPOS_DIR}"
+        read_only: true
+        bind: &existing
+          create_host_path: false
+      # Replaces the read-write checkout mount in docker-compose.yaml (same target).
+      - type: bind
+        source: ..
+        target: "${METASKILLS_APP_DIR}"
+        read_only: true
+        bind: *existing
+      - type: bind
+        source: ../state
+        target: "${METASKILLS_APP_DIR}/state"
+        bind: *existing
+      - type: bind
+        source: ../library
+        target: "${METASKILLS_APP_DIR}/library"
+        bind: *existing
+      - type: bind
+        source: "${METASKILLS_LIBRARY_DIR:?set it in .env}"
+        target: "${METASKILLS_LIBRARY_DIR}"
+        bind: *existing
+      # Linux packages and the UI build, kept apart from the Mac's own: native modules differ. A source
+      # must never sit inside a writable mount such as state/: the container could replace it with a link,
+      # and Docker would follow that link to any folder on the Mac at the next start.
+      - type: bind
+        source: ../.container/node_modules
+        target: "${METASKILLS_APP_DIR}/node_modules"
+        bind: *existing
+      - type: bind
+        source: ../.container/web_node_modules
+        target: "${METASKILLS_APP_DIR}/web/app/node_modules"
+        bind: *existing
+      - type: bind
+        source: ../.container/dist
+        target: "${METASKILLS_APP_DIR}/web/dist"
+        bind: *existing
+      # Recorded sessions. metaskills.sh points a source at an empty folder when that program is not used here.
+      - type: bind
+        source: "${METASKILLS_CLAUDE_SESSIONS_SOURCE:-${HOME}/.claude/projects}"
+        target: "${HOME}/.claude/projects"
+        read_only: true
+        bind: *existing
+      - type: bind
+        source: "${METASKILLS_CODEX_SESSIONS_SOURCE:-${HOME}/.codex/sessions}"
+        target: "${HOME}/.codex/sessions"
+        read_only: true
+        bind: *existing
+    healthcheck:
+      # The first start installs packages and builds the UI.
+      start_period: 60s

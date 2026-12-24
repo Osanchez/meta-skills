@@ -742,8 +742,8 @@ function ProbePool() {
       {!probes.length ? (
         <div className="mt-2">
           <Empty>
-            There are no probes yet, so no skill can be regression-tested. Add one under{' '}
-            <code>.ai-shared/probes/</code>. The README there explains how.
+            There are no probes yet, so no skill can be regression-tested. Add one in
+            the <code>.ai-shared/probes/</code> folder under the path that <code>node cli.mjs library:path --support</code> prints.
           </Empty>
         </div>
       ) : (

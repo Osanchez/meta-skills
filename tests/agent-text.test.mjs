@@ -86,6 +86,38 @@ test('agent text is redacted at extraction, and a credential-shaped text is drop
   assert.ok(!JSON.stringify(e.steps).includes(key), 'the raw key never reaches a step');
 });
 
+test('hook and Kiro text is redacted before it is cut: a key across the cut leaves no part of itself', (t) => {
+  const dir = tmp(t, 'said-cut-');
+  const key = ['AKIA', 'IOSFODNN7', 'EXAMPLE'].join('');
+  const xml = 'q7w8e9r0t1y2u3i4o5p6';
+  const across = (max, secret) => `${'lorem ipsum '.repeat(1000).slice(0, max - 11)} ${secret} and more`;
+  const said = across(4000, key);
+  const ask = across(8000, key);
+  const paste = `why does it fail?\n$ ${across(3998, key)}`;
+  const claude = join(dir, 's.jsonl');
+  writeFileSync(claude, jsonl([
+    { type: 'user', message: { content: ask } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: said }, { type: 'tool_use', id: 'toolu_01A', name: 'Bash', input: {} }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: across(4000, `<password>${xml}`) }] } },
+    { type: 'user', message: { content: paste } },
+  ]));
+  const kiro = join(dir, 'k.jsonl');
+  writeFileSync(kiro, jsonl([
+    { kind: 'Prompt', data: { content: [{ kind: 'text', data: ask }] } },
+    { kind: 'AssistantMessage', data: { content: [{ kind: 'text', data: said }, { kind: 'toolUse', data: { toolUseId: 'toolu_01A' } }] } },
+    { kind: 'ToolResults', data: { content: [{ kind: 'toolResult', data: { toolUseId: 'toolu_01A' } }] } },
+  ]));
+  for (const transcript of [{ path: claude, format: 'claude' }, { path: kiro, format: 'kiro' }]) {
+    const stored = withStoredTranscriptParts({ sessionId: 's', steps: [{ tool_use_id: 'toolu_01A' }] }, { transcript });
+    const json = JSON.stringify(stored);
+    for (const secret of [key, xml]) for (let i = 0; i + 6 <= secret.length; i++) assert.ok(!json.includes(secret.slice(i, i + 6)), `${transcript.format}: part of a secret survived`);
+    const before = stored.steps[0].said.before[0];
+    assert.ok(before.length <= 4000 && before.length > 3900, 'the text itself is kept');
+    assert.ok(stored.turns[0].ask.length <= 8000 && stored.turns[0].ask.length > 7900);
+    assert.equal(stored.agentText.dropped, 0);
+  }
+});
+
 test('capture keeps a Kiro/Bedrock tool id — it is the join key, and redacting it cost 18 sessions their turns', () => {
   const id = 'toolu_bdrk_01FUBMxEUrxHhdEZMYnZsNHy';
   const r = redactStep({ tool_name: 'Bash', tool_use_id: id, tool_input: { command: 'ls' } });

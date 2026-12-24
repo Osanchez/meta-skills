@@ -17,10 +17,8 @@
  * why. The confirm step remains, because the confirm step was always the real gate.
  */
 
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { HttpError, sendJson, readJsonBody } from '../http-util.mjs';
-import { SKILLS_DIR } from '../../lib/paths.mjs';
+import { skillDir } from '../../lib/skill-locator.mjs';
 import {
   loadQueue, addEntries, removeEntry, cancelQueue, startQueue, spentUsd, queueLoopActive,
   pendingWork, invocationsFor,
@@ -29,6 +27,13 @@ import { costPerRun } from '../../lib/run-cost.mjs';
 import { HARNESSES } from '../../bench/lib/eval-harness.mjs';
 import { getConfig } from '../../lib/config.mjs';
 import { assertWithinBudget, BudgetExceededError } from '../../lib/usage.mjs';
+import { BLOCKED_MESSAGES, resolveRunner } from '../../lib/providers/runner.mjs';
+
+/** 409 while the program on this Mac is selected: skill tests need an API key. Queued entries stay queued. */
+export function refuseWithoutApi() {
+  const { kind, reason } = resolveRunner('agent', getConfig());
+  if (kind === 'blocked') throw new HttpError(409, BLOCKED_MESSAGES[reason], { code: reason });
+}
 
 /**
  * Where a draining queue reports to. Shared with the tier3 route, which is the other door onto
@@ -64,11 +69,12 @@ export function registerEvalQueueRoutes(router, { sseHub }) {
   });
 
   router.post('/api/eval-queue/add', async (req, res) => {
+    refuseWithoutApi();
     const body = await readJsonBody(req);
     const skills = Array.isArray(body?.skills) ? body.skills : [];
     if (!skills.length) throw new HttpError(400, 'skills[] is required');
     for (const s of skills) {
-      if (!existsSync(join(SKILLS_DIR, s, 'SKILL.md'))) throw new HttpError(404, `no such skill: ${s}`);
+      if (!skillDir(s)) throw new HttpError(404, `no such skill: ${s}`);
     }
     const harness = body?.harness ?? null;
     if (harness && !HARNESSES.includes(harness)) {
@@ -79,6 +85,7 @@ export function registerEvalQueueRoutes(router, { sseHub }) {
   });
 
   router.post('/api/eval-queue/start', async (req, res) => {
+    refuseWithoutApi();
     const body = await readJsonBody(req);
     const queue = loadQueue();
     const pending = queue.entries.filter((e) => e.status === 'queued');

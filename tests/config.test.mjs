@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
 import { getConfig } from '../lib/config.mjs';
+import { CONFIG_OVERRIDE_PATH } from '../lib/paths.mjs';
 
 const ENV_KEYS = ['METASKILLS_PORT', 'METASKILLS_BIND_HOST', 'GH_TOKEN', 'METASKILLS_CAPTURE_AUTOINSTALL'];
 
@@ -67,7 +69,10 @@ test('shipped api defaults: per-job models, rates and the judge', () => {
   assert.deepEqual(c.evaluation.judge, { provider: 'api', model: 'claude-sonnet-5-5' });
 });
 
-test('METASKILLS_CAPTURE_AUTOINSTALL=0 or false turns capture auto-install off; anything else leaves it', () => {
+test('METASKILLS_CAPTURE_AUTOINSTALL=0 or false turns capture auto-install off; anything else leaves it', (t) => {
+  t.after(() => { rmSync(CONFIG_OVERRIDE_PATH, { force: true }); getConfig({ fresh: true }); });
+  withEnv({ METASKILLS_CAPTURE_AUTOINSTALL: '1' }, () => assert.equal(getConfig({ fresh: true }).capture.autoInstall, false, 'off as shipped'));
+  writeFileSync(CONFIG_OVERRIDE_PATH, JSON.stringify({ capture: { autoInstall: true } }));
   for (const v of ['0', 'false', 'FALSE']) {
     withEnv({ METASKILLS_CAPTURE_AUTOINSTALL: v }, () => assert.equal(getConfig({ fresh: true }).capture.autoInstall, false, v));
   }

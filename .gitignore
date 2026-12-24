@@ -3,6 +3,8 @@ web/app/node_modules/
 web/dist/
 /state/
 /library/
+/.container/
+docker/docker-compose.local.yaml
 personal/
 jira_config.json
 .venv/

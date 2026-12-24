@@ -1,14 +1,14 @@
 ---
 name: skill-upgrade-assistant
 description: |
-  Inventory, score, and upgrade existing skills in the library's .ai-shared/skills/ to meet the
+  Inventory, score, and upgrade existing skills in the skill library to meet the
   quality standard in references/quality-standard.md. Use when asked to audit skill quality,
   improve a specific skill's metadata or body, generate a skill upgrade proposal, run the
   skill-quality report, or prepare skills for the meta-skills pipeline.
   Also triggers on: "upgrade skills", "improve skill quality", "skill audit", "fix skill tags",
   "add metadata to skill", "skill-upgrade-assistant", "what skills need work".
   Do NOT use for creating entirely new skills from scratch — draft those from the hub's Skills page.
-  Do NOT use for managing agents — this skill only touches .ai-shared/skills/.
+  Do NOT use for managing agents — this skill only touches skills in the library.
 license: Apache-2.0
 compatibility: Designed for Claude Code and Agent Skills-compatible coding agents.
 metadata:
@@ -50,7 +50,7 @@ This skill is **not** the meta-generation pipeline. It works on skills that alre
 
 ## Inputs
 
-- The library's `.ai-shared/skills/` directory
+- The skills in the active library (`skill:path <name>` prints a skill's folder)
 - Scores from `skills:judge --report` (run this first)
 - The quality standard in `references/quality-standard.md`
 - Optionally: a specific skill name to focus on
@@ -63,7 +63,7 @@ The scorer and validator live in the meta-skills checkout; the skills live in th
 
 ```bash
 MS="${METASKILLS_HOME:-$HOME/meta-skills}"
-LIB="$(node "$MS/cli.mjs" library:path)"
+SUPPORT="$(node "$MS/cli.mjs" library:path --support)"   # its .ai-shared/ holds the scores and repos.yaml
 ms() { npm --prefix "$MS" run --silent "$@"; }
 ```
 
@@ -73,15 +73,16 @@ ms() { npm --prefix "$MS" run --silent "$@"; }
 ms skills:judge -- --report
 ```
 
-This prints each skill's score (0–100) and what checks failed. Scores are cached by skill content hash in `$LIB/.ai-shared/generated/skill-scores.json`.
+This prints each skill's score (0–100) and what checks failed. Scores are cached by skill content hash in `$SUPPORT/.ai-shared/generated/skill-scores.json`.
 
 ### Step 2: Identify targets
 
 From the report, collect skills scoring below 85/100. The most common failures are:
 - Missing `metadata.skillport` block (costs −20 pts: no category, no tags)
-- Missing `metadata.skillport.repos` (not scored, but `skills:validate` fails without it): read
+- Missing `metadata.skillport.repos` (not scored, but `skills:validate` fails without it, except in a
+  library that sorts skills by domain, where missing means `all`): read
   which repos the skill's commands and paths act on and list those keys from
-  `$LIB/.ai-shared/context/repos.yaml` (or `library` for the library repo itself); use `all` when it
+  `$SUPPORT/.ai-shared/context/repos.yaml` (or `library` for the library repo itself); use `all` when it
   works the same in any repo
 - Missing constraint language (costs −15 pts)
 - Missing output description (costs −10 pts)
@@ -98,7 +99,15 @@ Upgrade order:
 3. Everything else below 85
 4. Any new skill (`qualityLevel: draft`) before it can be promoted to `standard`
 
-For each target skill, apply the standard:
+For each target skill, find its folder, edit the `SKILL.md` there and apply the standard:
+
+```bash
+node "$MS/cli.mjs" skill:path <name>
+```
+
+If the folder is `<domain>/skills/<name>`, the library sorts skills by domain and may be public. There, keep
+`description` on one double-quoted line of at most 1024 characters, set `repos` to `all` or leave it out, and
+use no machine paths or `.ai-shared/` paths. Scores are advisory in such a library.
 
 **3.2 — Recommended frontmatter:**
 ```yaml
@@ -117,6 +126,10 @@ metadata:
     createdBy: manual          # manual | meta-generator | upgrade-assistant
     lastReviewed: "YYYY-MM-DD"
 ```
+
+If the procedure uses keys, paid services, MCP servers or non-standard commands, declare them with
+`requires-env`, `requires-services`, `requires-mcp` and `requires-tools` under `metadata:`; the format is in
+`references/quality-standard.md`.
 
 **3.3 — Recommended body sections** (use what applies, keep existing content):
 - `## Purpose` — one paragraph: problem, when to use

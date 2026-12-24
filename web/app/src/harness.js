@@ -29,6 +29,9 @@ const FAMILY_LOGO = { anthropic: '/img/claude.svg' };
 /** The mark for a registry provider, by id. Gemini and OpenRouter come from Simple Icons (CC0). */
 const PROVIDER_LOGO = { anthropic: '/img/claude.svg', gemini: '/img/gemini.svg', openrouter: '/img/openrouter.svg' };
 
+/** The mark for a program on this Mac, by its runner id. */
+const LOCAL_LOGO = { 'claude-cli': '/img/claude.svg', 'codex-cli': '/img/codex.svg' };
+
 let registry = null;
 const listeners = new Set();
 
@@ -72,6 +75,15 @@ export function harnessMeta(idOrKey, modelArg = null) {
       bills: p.billing === 'usd' ? 'dollars' : (p.billing ?? null),
       how: `${label} ran this through its API with the app's own agent loop. Cost is ${p.costSource === 'reported' ? 'reported by the provider' : 'computed from the configured rates'}.`,
       legacy: false, unknown: false, model, loopVersion, text: [label, ...tail].join(' · '),
+    };
+  }
+  const local = registry?.local?.runners?.find((x) => x.id === id);
+  if (local) {
+    return {
+      id: local.id, label: local.label, short: local.short, family: local.family ?? null, logo: LOCAL_LOGO[local.id] ?? null,
+      bills: 'plan usage, not dollars',
+      how: `${local.program} ran this on this Mac, signed in to your plan. It counts toward the plan's limits.`,
+      legacy: false, unknown: false, model, loopVersion, text: [local.label, ...tail].join(' · '),
     };
   }
   const served = registry?.legacy?.find((x) => x.id === id && x.legacy);

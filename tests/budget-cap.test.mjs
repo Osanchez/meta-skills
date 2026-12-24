@@ -80,6 +80,19 @@ test('Kiro credits are not counted as dollars', () => {
   assert.doesNotThrow(() => assertWithinBudget(cfg(40), { now: NOW, paths }));
 });
 
+test('plan calls never move the cap or a provider budget, whatever their list price', () => {
+  const plan = (o) => ({ ts: '2026-12-05T00:00:00.000Z', provider: 'claude-cli', model: 'claude-opus-5-5', costBasis: 'plan', listPriceUsd: 500, usage: { prompt_tokens: 9_000_000, completion_tokens: 9_000_000 }, ...o });
+  // The last row is a plan call filed under an API provider, with a stray dollar figure on it.
+  const rows = [plan(), plan({ provider: 'codex-cli', listPriceUsd: null }), plan({ provider: 'anthropic', costUsdComputed: 500 })];
+  const paths = logs({ usage: [apiRow(10), ...rows] });
+  assert.equal(monthToDateSpendUsd(cfg(40), NOW, paths), 10);
+  assert.doesNotThrow(() => assertWithinBudget(cfg(40), { plannedUsd: 29, now: NOW, paths }));
+  assert.throws(() => assertWithinBudget(cfg(40), { plannedUsd: 30, now: NOW, paths }), BudgetExceededError);
+
+  const config = { budgets: { anthropic: { monthlyUsd: 40 } }, authoring: { rates: { 'claude-opus-5-5': { inputPer1M: 4, outputPer1M: 20 } } } };
+  assert.deepEqual(monthlyBudgets([apiRow(10), ...rows], config, NOW), monthlyBudgets([apiRow(10)], config, NOW));
+});
+
 test('an api call over the cap is refused before any client is used', async () => {
   const { appendFileSync } = await import('node:fs');
   const month = new Date().toISOString();

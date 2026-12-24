@@ -51,7 +51,12 @@ test('runArgv in uid mode wraps argv in setpriv with the same flags, no sh -c', 
     setImmediate(() => c.emit('close', 0, null));
     return c;
   };
-  const sb = createSandbox({ config: { evaluation: { sandbox: 'uid' } }, parentEnv: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant-SECRET' }, serverGid: 1000, spawnFn, spawnSyncFn: () => ({ status: 0 }) });
+  // The uid switch works, and the agent uid is denied the files check() tries to read.
+  const spawnSyncFn = (bin, args) => {
+    const reader = ['cat', 'head'].find((r) => args.includes(r));
+    return reader ? { status: 1, stderr: `${reader}: x: Permission denied\n` } : { status: 0 };
+  };
+  const sb = createSandbox({ config: { evaluation: { sandbox: 'uid' } }, parentEnv: { PATH: '/usr/bin', ANTHROPIC_API_KEY: 'sk-ant-SECRET' }, serverGid: 1000, spawnFn, spawnSyncFn });
   await sb.runArgv('git', ['log', '$(id)']);
   assert.equal(calls[0].bin, 'setpriv');
   assert.deepEqual(calls[0].args, ['--reuid=2000', '--regid=1000', '--clear-groups', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs', 'git', 'log', '$(id)']);

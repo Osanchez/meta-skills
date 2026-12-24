@@ -9,19 +9,19 @@
  * case can tell them apart. Exit 1 when any selected test is UNCALIBRATED, so it can gate CI.
  */
 
-import { readdirSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, PROBES_DIR } from '../lib/paths.mjs';
-import { discoverSkillTestsFor, discoverProbes } from './lib/discover.mjs';
+import { PROBES_DIR } from '../lib/paths.mjs';
+import { LIVE_SKILLS_DIR } from '../lib/roots.mjs';
+import { evalDir } from '../lib/skill-locator.mjs';
+import { discoverSkillTestsFor, discoverProbes, skillNames } from './lib/discover.mjs';
 import { calibrateSpecInSkill } from './lib/calibrate.mjs';
 
-const SKILLS_DIR = join(REPO_ROOT, '.ai-shared', 'skills');
-
 function calibrateSkill(skill) {
-  const skillDir = join(SKILLS_DIR, skill);
-  const { specs, errors } = discoverSkillTestsFor(skillDir);
+  const evals = evalDir(skill, LIVE_SKILLS_DIR);
+  const { specs, errors } = discoverSkillTestsFor(evals);
   if (errors.length) throw new Error(`test files do not parse:\n${errors.join('\n')}`);
-  return { skill, results: specs.map((s) => calibrateSpecInSkill(s, skillDir)) };
+  return { skill, results: specs.map((s) => calibrateSpecInSkill(s, evals)) };
 }
 
 /**
@@ -74,9 +74,7 @@ function main() {
   // --all covers only skills that HAVE tests. A skill with no tests is not uncalibrated, it is
   // untested, and conflating the two would let "nobody wrote a test" read as "the test is broken".
   const skills = all
-    ? readdirSync(SKILLS_DIR, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && existsSync(join(SKILLS_DIR, d.name, 'tests')))
-        .map((d) => d.name).sort()
+    ? skillNames(LIVE_SKILLS_DIR).filter((s) => existsSync(join(evalDir(s, LIVE_SKILLS_DIR), 'tests')))
     : (skill === 'probes' ? [] : [skill]);
 
   // --all means the whole corpus, and the probe pool is part of it. Leaving probes out of --all

@@ -17,7 +17,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { SUPPORT_ROOT } from '../lib/roots.mjs';
 
 /**
  * First match wins. The repo's gitignored personal copy is the canonical location — the systemd
@@ -28,7 +28,7 @@ import { REPO_ROOT } from '../lib/roots.mjs';
  * expand `%h` (it resolves to /root in a system unit) and therefore needed a copy there.
  */
 export const MACHINE_ENV_CANDIDATES = [
-  join(REPO_ROOT, '.ai-shared', 'personal', 'repo-roots.env'),
+  join(SUPPORT_ROOT, '.ai-shared', 'personal', 'repo-roots.env'),
 ];
 
 /** Parse systemd EnvironmentFile syntax: KEY=VALUE per line, # comments, optional quotes.

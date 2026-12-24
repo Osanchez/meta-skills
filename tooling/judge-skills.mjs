@@ -3,7 +3,8 @@
  * judge-skills.mjs — Structure gate: rubric scoring for all skills.
  *
  * Scores each skill 0-100 based on structural quality signals.
- * Fails (exit 1) if any skill scores below PASSING_SCORE.
+ * Fails (exit 1) if any skill scores below PASSING_SCORE. In a domain library the scores are only
+ * shown: its skills are not written to the hub's template.
  * Caches scores by skill content hash in .ai-shared/generated/skill-scores.json
  * so unchanged skills are not re-scored on repeated runs.
  *
@@ -13,15 +14,15 @@
  *   node scripts/ai/judge-skills.mjs --skill <n>  # score one skill
  */
 
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { AI_SHARED_DIR, LIBRARY_LAYOUT, LIVE_SKILLS_DIR } from '../lib/roots.mjs';
+import { listSkills, skillDir as liveSkillDir } from '../lib/skill-locator.mjs';
+import { ensureSupport } from '../lib/library-support.mjs';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-import { REPO_ROOT } from '../lib/roots.mjs';
-const SKILLS_DIR = join(REPO_ROOT, '.ai-shared', 'skills');
-const GENERATED = join(REPO_ROOT, '.ai-shared', 'generated');
+const GENERATED = join(AI_SHARED_DIR, 'generated');
 const SCORES_FILE = join(GENERATED, 'skill-scores.json');
 
 export const PASSING_SCORE = 85;
@@ -154,14 +155,14 @@ export const RUBRIC = [
 
 /**
  * Score a skill 0–100. `opts.skillDir` is the skill's own package directory — defaults to
- * `.ai-shared/skills/<name>` for the canonical case, but the meta-skills gate runner passes a
+ * the live skill's folder for the canonical case, but the meta-skills gate runner passes a
  * staged candidate directory here so the assets/ check resolves against the STAGED tree, not
  * whatever (possibly nonexistent, possibly unrelated) entry happens to share that name in the
  * live skills dir.
  * Returns { score, breakdown, notes, checks: [{id, label, weight, pass}] }.
  */
 export function scoreSkill(name, content, opts = {}) {
-  const skillDir = opts.skillDir ?? join(SKILLS_DIR, name);
+  const skillDir = opts.skillDir ?? liveSkillDir(name, LIVE_SKILLS_DIR) ?? join(LIVE_SKILLS_DIR, name);
   const fm = extractFrontmatter(content);
   const sp = fm.metadata?.skillport || {};
   const body = content.replace(/^---[\s\S]*?---\n/, '');
@@ -217,7 +218,7 @@ function loadScoreCache() {
 }
 
 function externalSkillNames() {
-  const file = join(REPO_ROOT, '.ai-shared/external-skills.json');
+  const file = join(AI_SHARED_DIR, 'external-skills.json');
   try { return new Set(Object.keys(JSON.parse(readFileSync(file, 'utf8')).skills ?? {})); }
   catch { return new Set(); }
 }
@@ -228,8 +229,9 @@ function saveScoreCache(cache) {
 }
 
 function main() {
-  if (!existsSync(SKILLS_DIR)) {
-    console.error('Skills directory not found:', SKILLS_DIR);
+  ensureSupport();
+  if (!existsSync(LIVE_SKILLS_DIR)) {
+    console.error('Skills directory not found:', LIVE_SKILLS_DIR);
     process.exit(1);
   }
 
@@ -238,11 +240,9 @@ function main() {
   // would measure template compliance against a standard they never saw. They are still validated
   // (safety scan) by validate.mjs; they are just not scored here, and the score cache is left alone.
   const external = externalSkillNames();
-  const entries = readdirSync(SKILLS_DIR, { withFileTypes: true })
-    .filter(e => e.isDirectory())
-    .map(e => e.name)
-    .filter(name => !external.has(name))
-    .filter(name => !TARGET_SKILL || name === TARGET_SKILL);
+  const entries = listSkills(LIVE_SKILLS_DIR)
+    .filter(({ name }) => !external.has(name))
+    .filter(({ name }) => !TARGET_SKILL || name === TARGET_SKILL);
   if (external.size) console.log(`  (${external.size} external skill(s) not scored: ${[...external].join(', ')})`);
 
   if (TARGET_SKILL && entries.length === 0) {
@@ -256,11 +256,8 @@ function main() {
   const results = [];
   let cacheHits = 0;
 
-  for (const name of entries) {
-    const skillFile = join(SKILLS_DIR, name, 'SKILL.md');
-    if (!existsSync(skillFile)) continue;
-
-    const content = readFileSync(skillFile, 'utf8');
+  for (const { name, dir } of entries) {
+    const content = readFileSync(join(dir, 'SKILL.md'), 'utf8');
     const hash = sha256(content);
 
     let result;
@@ -268,7 +265,7 @@ function main() {
       result = cache[name];
       cacheHits++;
     } else {
-      const { score, breakdown, notes } = scoreSkill(name, content);
+      const { score, breakdown, notes } = scoreSkill(name, content, { skillDir: dir });
       result = { hash, score, breakdown, notes, scoredAt: new Date().toISOString() };
       cache[name] = result;
     }
@@ -283,7 +280,6 @@ function main() {
 
   for (const r of results) {
     const icon = r.score >= PASSING_SCORE ? '✓' : '✗';
-    const cached = cache[r.name]?.hash === sha256(readFileSync(join(SKILLS_DIR, r.name, 'SKILL.md'), 'utf8')) ? '' : '';
     console.log(`  ${icon} ${r.name}: ${r.score}/100`);
     if (r.score < PASSING_SCORE || args.includes('--verbose')) {
       for (const line of r.breakdown) console.log(`   ${line}`);
@@ -300,7 +296,7 @@ function main() {
 
   console.log(`\n  Passed: ${passed.length}/${results.length}  |  Failed: ${failed.length}/${results.length}`);
 
-  if (failed.length > 0 && !REPORT_ONLY) {
+  if (failed.length > 0 && !REPORT_ONLY && LIBRARY_LAYOUT !== 'domain') {
     console.error(`\n✗ Structure gate failed: ${failed.length} skill(s) score below ${PASSING_SCORE}/100`);
     console.error('  Run with --report to print full details without blocking.');
     process.exit(1);

@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRouter } from './router.mjs';
 import { existsSync } from 'node:fs';
 import { createStaticHandler } from './static.mjs';
-import { sendJson, isAllowedHost, isAuthorized } from './http-util.mjs';
+import { sendJson, isAllowedHost, isAuthorized, writeRefusal } from './http-util.mjs';
 import { SseHub } from './sse.mjs';
 import { getConfig } from '../lib/config.mjs';
 import { logger, configureLogging, APP_LOG_PATH } from '../lib/log.mjs';
@@ -34,10 +34,12 @@ import { registerTier3Routes } from './routes/tier3.mjs';
 import { registerClaimRoutes } from './routes/claims.mjs';
 import { registerEvalQueueRoutes } from './routes/eval-queue.mjs';
 import { registerProviderRoutes } from './routes/providers.mjs';
+import { registerCaptureRoutes } from './routes/capture.mjs';
 import { registerAtlasRoutes } from './routes/atlas.mjs';
 import { registerDashboardRoutes } from './routes/dashboard.mjs';
 import { registerTableLayoutRoutes } from './routes/table-layouts.mjs';
 import { createSchedulerSupervisor } from '../lib/scheduler.mjs';
+import { startHelperHeartbeat } from '../lib/providers/local-cli.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // The frontend is the built React app in web/dist. It is a build artifact (gitignored), so on a
@@ -80,11 +82,18 @@ export function createApp(config = getConfig(), { supervisor = null } = {}) {
   registerEvalQueueRoutes(router, { sseHub });
   registerAtlasRoutes(router);
   registerProviderRoutes(router);
+  registerCaptureRoutes(router, { sseHub });
 
   const server = createServer(async (req, res) => {
     const hostOk = isAllowedHost(req.headers.host);
     if (!hostOk) {
       sendJson(res, 400, { error: 'Host header not allowed — this server only accepts loopback requests' });
+      return;
+    }
+
+    const refusal = writeRefusal(req);
+    if (refusal) {
+      sendJson(res, refusal.status, { error: refusal.error });
       return;
     }
 
@@ -125,6 +134,8 @@ export function start(config = getConfig()) {
   return new Promise((resolve) => {
     server.listen(port, host, () => {
       const running = supervisor.sync();
+      // The helper on the Mac exits by itself when nothing asks for it, so ask while the hub runs.
+      server.once('close', startHelperHeartbeat());
       console.log(`meta-skills command center: http://${host}:${port}/`);
       console.log(running
         ? `scheduler: running (tick every ${config.scheduler.tickIntervalSeconds || 60}s)`

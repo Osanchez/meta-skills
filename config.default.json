@@ -1,13 +1,22 @@
 {
   "capture": {
-    "_autoInstallNote": "Capture is the foundation the pipeline sits on — no hooks means no sessions, so nothing can ever be clustered or authored. The command center installs them on start. Set false to manage them by hand; an explicit ms:capture:uninstall is also remembered and not undone on the next start.",
-    "autoInstall": true,
+    "_autoInstallNote": "The hub records sessions by reading the files each agent keeps, so the Claude Code hooks are an optional extra. ms:capture:install adds them. Set true to have the hub install them on start; an explicit ms:capture:uninstall is remembered and not undone.",
+    "autoInstall": false,
     "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Skill|mcp__.*",
     "hookTimeoutSeconds": 5,
     "idleSweepMinutes": 30,
     "retention": {
       "maxFinalizedSessions": 2000,
       "maxDroppedLogEntries": 5000
+    },
+    "scan": {
+      "_note": "Limits on what the scanner reads and keeps. Over maxStoredMb, or retention.maxFinalizedSessions, the oldest scanned sessions are removed from the hub, never the agents' own files.",
+      "firstRunDays": 30,
+      "maxStepsPerSession": 2000,
+      "maxTurnsPerSession": 500,
+      "maxInputChars": 4000,
+      "maxOutputChars": 2000,
+      "maxStoredMb": 100
     }
   },
   "redaction": {
@@ -126,6 +135,12 @@
     "summaries": { "provider": "anthropic", "model": "claude-haiku-5-5", "effort": "medium" },
     "judge": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" },
     "agent": { "provider": "anthropic", "model": "claude-sonnet-5-5", "effort": "medium" }
+  },
+  "localRunner": {
+    "_note": "Run model jobs in the Claude Code or Codex program on this Mac (through helper/) instead of an API key. enabled: false by default, because it needs the helper installed; METASKILLS_LOCAL_RUNNER=0|1 overrides it. harness: claude or codex. models.<harness>.<job> holds {model, effort} used while enabled; models.<job> above is never changed by it. The agent job (Tier-3) always needs an API key.",
+    "enabled": false,
+    "harness": "claude",
+    "models": { "claude": {}, "codex": {} }
   },
   "authoring": {
     "_providerNote": "LEGACY. Which provider runs a job is set under models.<job>; the Anthropic API (key in ANTHROPIC_API_KEY) is the default. The old values claude-code and kiro-cli are ignored: meta-skills no longer runs either CLI. api is still read as an alias of anthropic. Model and effort live under models.<job>; authoring.byHarness.api is read only as a fallback.",

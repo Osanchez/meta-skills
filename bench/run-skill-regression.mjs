@@ -40,10 +40,11 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT, SKILLS_DIR, PROBES_DIR, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { SKILLS_DIR, PROBES_DIR, BENCH_RESULTS_DIR } from '../lib/paths.mjs';
+import { skillDir } from '../lib/skill-locator.mjs';
 import { discoverSkillTests, discoverProbes } from './lib/discover.mjs';
 import { addSkillFreeWorktree } from './lib/worktree.mjs';
-import { resolveRepo, writeVerification, setupSkills, runAgent, sh, formatSpend, runDirName, newestEvalIdIn } from './run-skill-test.mjs';
+import { resolveRepo, skillSourceDirs, writeVerification, setupSkills, runAgent, sh, formatSpend, runDirName, newestEvalIdIn } from './run-skill-test.mjs';
 import { snapshotTree } from './lib/score.mjs';
 import { getHarness, assertHarnessSupports, HarnessAuthError } from './lib/eval-harness.mjs';
 import { getConfig } from '../lib/config.mjs';
@@ -119,9 +120,9 @@ async function main() {
   // The `agent` adapter; --harness names a provider and overrides the agent job's provider. The stamp
   // on every run is that provider id.
   const config = getConfig();
-  const adapter = getHarness(flag('--harness', null), { config });
-  const harnessId = adapter.provider;
   const skipAgent = rest.includes('--skip-agent');
+  const adapter = getHarness(flag('--harness', null), { config, skipAgent });
+  const harnessId = adapter.provider;
   // A full-suite run is long enough that losing it to one failure matters. --resume keeps runs that
   // already have a verification.json so a restart only pays for what is actually missing.
   const resume = rest.includes('--resume');
@@ -132,7 +133,8 @@ async function main() {
   // Step markers for a watching UI (see lib/tier3-progress.mjs); silent unless the stream is on.
   emitProgress({ stage: 'preflight', detail: 'collecting the probe pool and checking the harness' });
 
-  if (!existsSync(join(SKILLS_DIR, skill, 'SKILL.md'))) throw new Error(`no such skill: ${skill}`);
+  const packageDir = skillDir(skill);
+  if (!packageDir) throw new Error(`no such skill: ${skill}`);
 
   const { cases, errors } = foreignTests(skill);
   if (errors.length) throw new Error(`foreign test files do not parse (fix before measuring):\n${errors.join('\n')}`);
@@ -191,7 +193,7 @@ async function main() {
   if (resumeFrom) console.log(`--resume: continuing session ${resumeFrom}`);
   // The revision under test, stamped on every verification below so a later reader can tell whether
   // this result still describes the skill on disk.
-  const skillSha = skillContentHash(join(SKILLS_DIR, skill));
+  const skillSha = skillContentHash(packageDir);
   appendEvalRecord({
     event: 'session', evalId, ts: startedIso, kind: 'regression', skill, harness: harnessId,
     model: adapter.model, skillSha,
@@ -258,7 +260,7 @@ async function main() {
           const wts = {};
           try {
             for (const [repo, path] of Object.entries(repoPaths)) {
-              const wt = addSkillFreeWorktree(path, 'HEAD', { label: `${repo}-${cond}-${n}`, hide: [`.ai-shared/skills/${skill}`] });
+              const wt = addSkillFreeWorktree(path, 'HEAD', { label: `${repo}-${cond}-${n}`, hide: skillSourceDirs(path, skill) });
               cleanups.add(wt.cleanup); trial.push(wt.cleanup); wts[repo] = wt.path;
             }
             if (!skipAgent) for (const p of Object.values(wts)) adapter.prepareWorktree(p, skillForCond || null);

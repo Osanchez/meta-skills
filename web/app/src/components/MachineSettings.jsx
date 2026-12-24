@@ -9,61 +9,97 @@ import { formatTimestamp } from '../time.js';
  * Per-machine cards for Settings: the library folder, and the versions of everything the hub runs on or talks to.
  */
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** "Skills by domain: general 3, game-development 1", or where an .ai-shared library keeps them. */
+function layoutText(lib) {
+  if (!lib.exists) return 'This folder is missing.';
+  if (lib.layout === 'domain') return `Skills by domain: ${lib.domains.map((d) => `${d.name} ${d.skills}`).join(', ')} (${lib.skills} in total)`;
+  if (lib.layout === 'ai-shared') return `${plural(lib.skills, 'skill')} in .ai-shared/skills`;
+  return 'No skills found in this folder.';
+}
+
+/** Branch, uncommitted changes and distance from upstream. The hub never fetches, so "as last fetched". */
+function gitText({ branch, dirty, ahead, behind }) {
+  if (dirty === null) return 'Git status could not be read';
+  const upstream = ahead === null || behind === null ? 'no upstream branch'
+    : ahead || behind ? `${[ahead && `${ahead} ahead`, behind && `${behind} behind`].filter(Boolean).join(', ')} (as last fetched)`
+      : 'level with upstream (as last fetched)';
+  return [branch ? `Branch ${branch}` : 'No branch checked out', dirty ? 'uncommitted changes' : 'no uncommitted changes', upstream].join(' · ');
+}
+
 function LibraryFacts({ lib }) {
   return (
     <ul className="mt-1 space-y-0.5 text-[11px] text-muted">
-      <li><code className="text-ink">{lib.path}</code></li>
-      <li>
-        {lib.exists ? (lib.hasLibrary ? `${lib.skills} skill${lib.skills === 1 ? '' : 's'}` : 'no .ai-shared folder') : 'folder missing'}
-        {' · '}{lib.git ? 'git repo' : 'not a git repo (approving a skill needs one)'}
-        {lib.origin ? <> · origin <code>{lib.origin}</code></> : lib.git ? ' · no origin (approve commits locally only)' : null}
-      </li>
+      <li><code className="break-all text-ink">{lib.path}</code></li>
+      <li>{layoutText(lib)}</li>
+      {lib.clashes.length ? (
+        <li className="text-warn">
+          Same skill name in more than one domain: {lib.clashes.map((c) => `${c.name} (${c.domains.join(', ')})`).join('; ')}. Rename all but one.
+        </li>
+      ) : null}
+      {lib.exists ? <li>{lib.git ? gitText(lib.gitState) : 'Not a git repo (approving a skill needs one)'}</li> : null}
+      {lib.origin ? <li>Origin <code className="break-all">{lib.origin}</code></li>
+        : lib.git ? <li>No origin (approve commits locally only)</li> : null}
+      {lib.supportDir ? <li>Contracts, tests and hub settings are kept privately in <code className="break-all">{lib.supportDir}</code></li> : null}
     </ul>
   );
 }
 
 /**
- * The skill library: the git repo whose .ai-shared/ folder holds the skills the hub reads, evaluates
- * and commits approved drafts to. Saved in state/library.json and applied on the next start.
+ * The skill library: the git repo that holds the skills the hub reads, evaluates and commits approved
+ * drafts to, either by domain (<domain>/skills/) or in .ai-shared/. Saved in state/library.json and
+ * applied on the next start.
  */
 export function LibraryRootCard() {
   const { data, loading, error, reload } = useApi(() => api.libraryRoot(), []);
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const [needsInit, setNeedsInit] = useState(false);
+  // The path the server refused as `no-library` and said a library may be created in: all "Create" is for.
+  const [emptyPath, setEmptyPath] = useState(null);
   if (!data && loading) return <Card><Loading label="Reading the skill library…" /></Card>;
   if (!data && error) return <Card><ErrorNote error={error} /></Card>;
-  const value = draft ?? (data.stored || data.active.path);
+  const locked = data.envOverride;
+  const current = locked ? data.active.path : data.stored || data.active.path;
+  const value = locked ? current : draft ?? current;
   const save = async (root, opts) => {
-    setBusy(true); setErr(''); setNeedsInit(false);
+    setBusy(true); setErr(''); setEmptyPath(null);
     try { await api.setLibraryRoot(root, opts); setDraft(null); reload(); }
-    catch (e) { setErr(e.message); if (/no \.ai-shared folder/.test(e.message)) setNeedsInit(true); }
+    catch (e) { setErr(e.message); if (e.body?.code === 'no-library' && e.body.canCreate) setEmptyPath(root); }
     finally { setBusy(false); }
   };
-  const changed = draft !== null && draft.trim() !== (data.stored || data.active.path);
+  const changed = draft !== null && draft.trim() !== '' && draft.trim() !== current;
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SectionTitle info="Saved in state/library.json. METASKILLS_LIBRARY_ROOT in .env wins over it. Any repo with a .ai-shared/ folder works, including one this hub did not create.">Skill library</SectionTitle>
-        {data.source === 'default' ? <Pill tone="muted">default</Pill> : <Pill tone="accent">{data.envOverride ? 'from .env' : 'custom'}</Pill>}
+        <SectionTitle info="Any git repo with skills in <domain>/skills/<name>/ or in .ai-shared/skills/ works, including one this hub did not create. Saved in state/library.json.">Skill library: where your skills live</SectionTitle>
+        {locked ? <Pill tone="accent">from the environment</Pill>
+          : data.missingRoot ? <Pill tone="bad">folder missing</Pill>
+            : data.source === 'default' ? <Pill tone="muted">default</Pill> : <Pill tone="accent">custom</Pill>}
       </div>
-      <p className="mt-2 text-sm text-muted">The repo the hub reads skills, probes and repo settings from, and commits approved skills to.</p>
+      <p className="mt-2 text-sm text-muted">The hub reads your skills from this folder and adds the ones you approve to it.</p>
+      {data.missingRoot ? (
+        <div className="mt-2 rounded-lg border border-hair-strong bg-bad-soft p-2 text-[11px] text-bad">
+          Your saved folder is missing: <code className="break-all">{data.missingRoot}</code>. Put it back and restart the hub, or choose
+          another folder. Until then the hub uses the folder below.
+        </div>
+      ) : null}
       <LibraryFacts lib={data.active} />
-      {data.restartRequired && data.next ? (
+      {data.restartRequired && data.next && !data.missingRoot ? (
         <div className="mt-2 rounded-lg border border-hair-strong bg-warn-soft p-2 text-[11px] text-warn">
           Saved. Restart the hub to switch to:
           <LibraryFacts lib={data.next} />
         </div>
       ) : null}
-      {data.envOverride ? <p className="mt-2 text-[11px] text-warn">METASKILLS_LIBRARY_ROOT is set in the environment, so it wins over what is saved here.</p> : null}
+      {locked ? <p className="mt-2 text-[11px] text-warn">You can't change the folder here because METASKILLS_LIBRARY_ROOT is set in the hub's environment. Remove it and restart the hub to choose a folder on this page.</p> : null}
 
-      <div className="mt-3"><FolderPicker value={value} onChange={(v) => { setDraft(v); setNeedsInit(false); }} /></div>
-      {err ? <div className="mt-2 text-xs text-bad">{err}</div> : null}
+      <div className="mt-3"><FolderPicker value={value} disabled={locked || busy} onChange={(v) => { setDraft(v); setErr(''); setEmptyPath(null); }} /></div>
+      {err ? <div className="mt-2 break-words text-xs text-bad">{err}</div> : null}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-        {data.stored ? <button className="btn" disabled={busy} onClick={() => save('')}>Use default</button> : null}
-        {needsInit ? <button className="btn" disabled={busy} onClick={() => save(value, { init: true })}>Create empty library here</button> : null}
-        <button className="btn btn-primary" disabled={busy || !changed} onClick={() => save(value)}>{busy ? 'Saving…' : 'Save'}</button>
+        {data.stored ? <button className="btn" disabled={locked || busy} onClick={() => save(null)}>Use default</button> : null}
+        {emptyPath !== null && emptyPath === value ? <button className="btn" disabled={locked || busy} onClick={() => save(emptyPath, { init: true })}>Create empty library here</button> : null}
+        <button className="btn btn-primary" disabled={locked || busy || !changed} onClick={() => save(value)}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
     </Card>
   );

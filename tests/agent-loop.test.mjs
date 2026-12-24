@@ -16,6 +16,8 @@ import { transcriptFromStream, commandsFromSteps, skillCallsFromSteps, resultFro
 import { parseClaudeUsage } from '../lib/skill-eval-log.mjs';
 
 const RUN_MJS = fileURLToPath(new URL('../bench/agent/run.mjs', import.meta.url));
+/** A bare environment for a child: no key, but the suite's own state, never the developer's config. */
+const childEnv = (extra = {}) => ({ PATH: process.env.PATH, METASKILLS_STATE_DIR: process.env.METASKILLS_STATE_DIR, METASKILLS_LOCAL_RUNNER: '0', ...extra });
 const usage = (input = 100, output = 20) => ({ input, output, cacheRead: 0, cacheWrite: 0, reasoning: 0 });
 const T = (o = {}) => ({ text: '', toolCalls: [], stop: 'end', usage: usage(), costUsd: 0.01, costBasis: 'computed', raw: {}, ...o });
 const call = (id, name, input) => ({ id, name, input, runnable: true });
@@ -263,7 +265,7 @@ test('run.mjs without the provider key prints an auth-failure result and exits 1
   const dir = mkdtempSync(join(tmpdir(), 'ms-cli-'));
   try {
     const r = spawnSync(process.execPath, [RUN_MJS, '--provider', 'anthropic', '--model', 'claude-sonnet-5-5', '--cwd', dir, '--skills-dir', join(dir, 'skills')], {
-      input: 'task text', encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir },
+      input: 'task text', encoding: 'utf8', env: childEnv({ HOME: dir }),
     });
     assert.equal(r.status, 1);
     const fin = resultFromStream(r.stdout);
@@ -277,7 +279,7 @@ test('run.mjs without the provider key prints an auth-failure result and exits 1
 });
 
 test('run.mjs refuses bad usage with exit 2', () => {
-  const r = spawnSync(process.execPath, [RUN_MJS, '--provider', 'anthropic'], { input: 'x', encoding: 'utf8', env: { PATH: process.env.PATH } });
+  const r = spawnSync(process.execPath, [RUN_MJS, '--provider', 'anthropic'], { input: 'x', encoding: 'utf8', env: childEnv() });
   assert.equal(r.status, 2);
 });
 

@@ -38,7 +38,7 @@ const QUEUE_INFO = 'Half of a skill\'s quality score comes from real agent runs:
   + 'then watch or stop them here.';
 
 const QUEUE_TONE = { queued: 'muted', running: 'accent', done: 'ok', failed: 'bad', skipped: 'warn', interrupted: 'warn' };
-const STATUS_TONE = { running: 'accent', paused: 'warn', cancelled: 'muted', done: 'ok' };
+const STATUS_TONE = { running: 'accent', paused: 'warn', blocked: 'warn', cancelled: 'muted', done: 'ok' };
 
 /** Shared polling: progress is written to the queue file entry by entry while the loop runs. */
 function useQueue() {
@@ -202,6 +202,9 @@ export function QueueControl({ embedded = false, sources = {} }) {
           finish. Check the eval log before adding it again. Start the queue again to run what is
           still waiting.
         </p>
+      )}
+      {q?.status === 'blocked' && q.blocked?.message && (
+        <p className="mt-1 text-xs text-warn">{q.blocked.message}</p>
       )}
 
       <div className="mt-3">

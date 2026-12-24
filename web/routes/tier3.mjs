@@ -5,7 +5,8 @@ import { tier3JobName } from '../../lib/tier3-runner.mjs';
 import {
   addEntries, startQueue, loadQueue, queueLoopActive, pendingWork, spentUsd,
 } from '../../lib/eval-queue.mjs';
-import { SKILLS_DIR, PROBES_DIR, STAGING_DIR, stagingSkillDir } from '../../lib/paths.mjs';
+import { PROBES_DIR, STAGING_DIR, stagingSkillDir } from '../../lib/paths.mjs';
+import { skillDir as liveSkillDir, evalDirFor } from '../../lib/skill-locator.mjs';
 import { getCandidate } from '../../lib/candidates.mjs';
 import { HARNESSES, DEFAULT_HARNESS } from '../../bench/lib/eval-harness.mjs';
 import { evaluationHarness, getConfig } from '../../lib/config.mjs';
@@ -15,7 +16,7 @@ import { discoverProbes, discoverContract } from '../../bench/lib/discover.mjs';
 import { planContractRun } from '../../bench/run-contract-lift.mjs';
 import { librarySkills, routingPrompts, ROUTING_OWNER } from '../../bench/run-routing.mjs';
 import { readRoutingResult } from '../../bench/lib/routing-result.mjs';
-import { queueEventSinks } from './eval-queue.mjs';
+import { queueEventSinks, refuseWithoutApi } from './eval-queue.mjs';
 import { describeRunner, resolveJob } from '../../lib/providers/registry.mjs';
 import { plannedCost } from '../../bench/lib/confirm-cost.mjs';
 
@@ -108,6 +109,7 @@ export function registerTier3Routes(router, { sseHub }) {
    * Same two-step confirm as every other Tier-3 run; it joins the same queue.
    */
   router.post('/api/routing/run', async (req, res) => {
+    refuseWithoutApi();
     const body = await readJsonBody(req);
     const runs = Math.max(1, Math.min(10, Number(body?.runs) || 1));
     const harness = runHarness(body);
@@ -148,7 +150,8 @@ export function registerTier3Routes(router, { sseHub }) {
    */
   const handleSkillRun = async (req, res, { name, kind, skillDir, skillsDir = null, candidateId = null }) => {
     if (!KINDS.has(kind)) throw new HttpError(404, `unknown tier3 kind: ${kind}`);
-    if (!existsSync(join(skillDir, 'SKILL.md'))) throw new HttpError(404, `no such skill: ${name}`);
+    if (!skillDir || !existsSync(join(skillDir, 'SKILL.md'))) throw new HttpError(404, `no such skill: ${name}`);
+    refuseWithoutApi();
 
     const body = await readJsonBody(req);
     const runs = Math.max(1, Math.min(10, Number(body?.runs) || 1));
@@ -158,7 +161,7 @@ export function registerTier3Routes(router, { sseHub }) {
     const harness = runHarness(body);
     let contractPlan = null;
     if (kind === 'contract') {
-      const { contract, errors } = discoverContract(skillDir);
+      const { contract, errors } = discoverContract(evalDirFor(skillDir));
       if (!contract) throw new HttpError(400, errors.length ? `the contract does not parse: ${errors[0]}` : `${name} has no eval-contract.md`);
       const trials = planContractRun(contract, { runs });
       contractPlan = {
@@ -273,7 +276,7 @@ export function registerTier3Routes(router, { sseHub }) {
 
   router.post('/api/skills/:name/tier3/:kind/run', async (req, res, { params }) => {
     const { name, kind } = params;
-    await handleSkillRun(req, res, { name, kind, skillDir: join(SKILLS_DIR, name) });
+    await handleSkillRun(req, res, { name, kind, skillDir: liveSkillDir(name) });
   });
 
   /**

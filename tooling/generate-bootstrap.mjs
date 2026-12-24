@@ -18,12 +18,12 @@ import { renderSkillsBlock } from './skills-block.mjs';
 import { parseSimpleYaml } from './config.mjs';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 export { REPO_ROOT };
-const BOOTSTRAP_SRC = join(REPO_ROOT, '.ai-shared/client-bootstrap/bootstrap.base.md');
-const OVERLAYS_DIR  = join(REPO_ROOT, '.ai-shared/client-bootstrap/repos');
-const REPOS_YAML     = join(REPO_ROOT, '.ai-shared/context/repos.yaml');
-const SKILL_INVENTORY = join(REPO_ROOT, '.ai-shared/generated/skill-inventory.json');
+const BOOTSTRAP_SRC = join(SUPPORT_ROOT, '.ai-shared/client-bootstrap/bootstrap.base.md');
+const OVERLAYS_DIR  = join(SUPPORT_ROOT, '.ai-shared/client-bootstrap/repos');
+const REPOS_YAML     = join(SUPPORT_ROOT, '.ai-shared/context/repos.yaml');
+const SKILL_INVENTORY = join(SUPPORT_ROOT, '.ai-shared/generated/skill-inventory.json');
 
 export const GENERATED_MARKER = '<!-- GENERATED FILE. Source: .ai-shared/client-bootstrap/bootstrap.base.md. Regenerate: npm run ai:sync -->';
 export const BOOTSTRAP_START  = '<!-- ai-shared:bootstrap:start -->';

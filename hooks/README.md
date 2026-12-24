@@ -1,14 +1,19 @@
 # Capture hooks
 
-Three scripts across four events, wired into `~/.claude/settings.json` (user-level, so capture
-applies across every project) by `install-hooks.mjs`:
+Optional. The hub records Claude Code sessions by reading the transcripts Claude Code keeps, so the
+hooks are never installed automatically. Install them to also keep sessions whose transcript is
+deleted or never saved. When the hub has read a session itself, its record replaces the hooks' one.
+
+Three scripts across four events, wired into `~/.claude/settings.json` (user-level) by
+`install-hooks.mjs`. They run in every project, but record only sessions that started in a folder set
+to record in Settings, and never the hub's own runs or work in a temporary directory:
 
 | Hook | Script | Event | What it does |
 |---|---|---|---|
 | `PostToolUse` | `capture-step.mjs` | fires after a matched tool call (`Bash\|Edit\|Write\|MultiEdit\|NotebookEdit` by default) | redacts and appends the step to the session's live spool |
 | `UserPromptSubmit` | `capture-prompt.mjs` | fires when the user submits a prompt | appends a timestamp-only `prompt-boundary` line on EVERY prompt, and redacts and stores the text of the FIRST one (the task statement that names the ticket/branch). The boundaries are load-bearing: `motifs.mjs` cuts procedure windows on the moments a human actually typed |
 | `Stop` | `capture-seal.mjs` | fires once per agent **turn** (not once per session — verified empirically) | appends a turn-seal marker; does **not** finalize. A seal means the AGENT stopped, which includes turns machinery re-invoked it for (a background task, a scheduled wakeup, a notification), so `motifs.mjs` scores it as `agent-turn-end` BELOW a real user turn |
-| `SessionEnd` | `capture-seal.mjs` | fires on `/clear`, resume, logout, or stdin EOF (documented; not guaranteed on SIGKILL) | finalizes the session |
+| `SessionEnd` | `capture-seal.mjs` | fires on `/clear`, resume, logout, or stdin EOF (documented; not guaranteed on SIGKILL) | appends a `session-end` line, and the hub's next sweep finalizes the session. No hook opens the session database |
 
 All three scripts read the full hook payload from stdin as JSON. Real, empirically-captured shape for
 `PostToolUse`:
@@ -26,14 +31,12 @@ All three scripts read the full hook payload from stdin as JSON. Real, empirical
 
 ## Turning capture on and off
 
-Capture is unconditional once the hooks are installed — installing them IS the opt-in. There is no
-`state/capture.enabled` marker any more; a flag behind an installed hook only permitted one useless
-state, "hooks installed, recording nothing". To stop recording, uninstall the hooks
-(`npm run ms:capture:uninstall`).
+Settings decides which folders record, for the hooks and the hub alike. Uninstalling the hooks
+(`npm run ms:capture:uninstall`) stops only the hooks; the hub keeps reading transcripts.
 
 ```bash
-npm run ms:capture:install     # start recording (writes the hooks into ~/.claude/settings.json)
-npm run ms:capture:uninstall   # stop recording
+npm run ms:capture:install     # write the hooks into ~/.claude/settings.json
+npm run ms:capture:uninstall   # remove them
 npm run ms:status              # shows whether the hooks are installed
 ```
 
@@ -48,9 +51,9 @@ node cli.mjs capture:uninstall  # removes ONLY our hook entries
 it updates our entries in place rather than duplicating them, and never touches any other hook
 you've configured yourself.
 
-To verify hooks fired: after enabling capture and running a normal session, check
-`state/sessions/` for a live `.ndjson` spool, and after the session ends
-(or after `ms:ingest` runs the idle sweep), check `state/sessions/finalized/`.
+To verify hooks fired: run a normal session in a folder that records and check `state/sessions/` for a
+live `.ndjson` spool. The next `ms:ingest` turns it into a finalized session, or removes it when the hub
+could read the session's transcript.
 
 ## Fire-and-forget contract
 

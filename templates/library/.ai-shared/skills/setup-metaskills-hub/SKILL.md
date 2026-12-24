@@ -6,7 +6,7 @@ description: |
   approve pipeline — on a developer's own machine, from a meta-skills checkout: first-time setup
   (npm run setup, the skill library), then as a host-native systemd user service (Linux/WSL2), a
   launchd agent (macOS), or a podman/docker container via the checked-in compose file. Wires the
-  .env (GH_TOKEN, ports, the claude binary path), resolves the real Node binary a service manager
+  .env (GH_TOKEN, ports), sets up model access, resolves the real Node binary a service manager
   needs (nvm shims are not on PATH under systemd), installs and verifies the service, and points at
   the separate capture-hook install. Use when the user wants to set up, configure, install, start,
   or fix the meta-skills hub locally, wants it running as a persistent service instead of a
@@ -63,9 +63,8 @@ with a running, verified UI at `http://127.0.0.1:8095/`.
 - The service is already running and healthy and the task is unrelated to it — just proceed.
 - The task is editing the pipeline's own behavior (`lib/*.mjs`, `web/routes/*.mjs`, the frontend) —
   regular engineering against the running server, not setup.
-- The task is enabling/disabling capture, or installing the
-  `PostToolUse`/`UserPromptSubmit`/`Stop`/`SessionEnd` hooks — that's `npm run ms:capture:install`,
-  a separate step (`hooks/README.md`). Mention it; don't redo it here.
+- The task is only choosing which folders record (**Settings → Repositories**), or installing the optional
+  Claude Code hooks (`npm run ms:capture:install`, see `hooks/README.md`). Mention it; don't redo it here.
 
 ## Inputs
 
@@ -77,7 +76,7 @@ Before starting, know:
   isn't obvious. Host-native sees every repo on the machine; the container mounts only the checkout
   and needs `podman`/`podman-compose` (or Docker).
 - Which skill library to use: the empty one setup creates at `<checkout>/library`, or an existing
-  repo with a `.ai-shared/` folder.
+  repo with skills in `.ai-shared/skills/` or in `<domain>/skills/`.
 
 ## Procedure
 
@@ -91,11 +90,16 @@ npm run setup        # deps, UI build, empty library at ./library, python venv, 
 ```
 
 `npm run setup` needs Node 22.13+ and git. It skips every step already done, so re-running it is
-safe. It does NOT install the capture hooks (step 4).
+safe. It does NOT install the optional capture hooks (step 4).
 
-To use an existing library instead of `./library`, set it in the hub's **Settings → Skill library**
-after the first start, or put `METASKILLS_LIBRARY_ROOT=/abs/path` in `.env`. Either applies on the
-next restart.
+To use an existing library instead of `./library`, pick it in the hub's **Settings → Skill library**
+after the first start, or run the command below. Either applies on the next restart. Leave
+`METASKILLS_LIBRARY_ROOT` out of `.env`: it beats both.
+
+```bash
+node "$MS/cli.mjs" library:set /abs/path/to/repo
+node "$MS/cli.mjs" library:path                    # which library the tools use
+```
 
 ### 1. The .env
 
@@ -105,8 +109,6 @@ fill in:
 - `GH_TOKEN` only if approving a skill should push a branch and open a PR — a fine-grained PAT
   scoped to the skill library's repo with exactly `Contents: Read and write` + `Pull requests: Read
   and write`.
-- `METASKILLS_CLAUDE_BIN` / `METASKILLS_KIRO_BIN` if the CLI is not found automatically — see
-  below. Neither harness needs a token.
 - Never put a token in `metaskills.service`, the launchd plist, or `docker-compose.yaml` — only in
   `.env`.
 
@@ -114,33 +116,23 @@ fill in:
 an override that beats `config.default.json`, so pinning it means future changes to the shipped
 default silently do not apply. The template ships it commented out; leave it that way.
 
-### Authoring runs through the local Claude Code CLI (no token)
+### Model access: an API key, or the program on a Mac
 
-`authoring.provider` defaults to `claude-code`: drafting shells out to the `claude` binary already on
-the developer's machine, the same path the bench runners use. Consequences for setup:
+Drafting and the other model jobs need one of these. The hub starts without either, and those jobs then fail
+with a message that says what is missing.
 
-- **No token is required.**
-- **`claude` must be resolvable by the SERVICE.** It usually lives at `~/.local/bin/claude`, and a
-  systemd user unit does NOT inherit your shell PATH. `bin/serve.sh` and the provider probe
-  `~/.local/bin`, `/usr/local/bin` and `/opt/homebrew/bin`; if the binary is elsewhere, set an
-  absolute path:
+- **An API key** (the default): the human pastes it in **Settings → Credentials**. The provider bills it, not
+  a chat plan. A Claude Code login token is not an API key.
+- **Claude Code or Codex on a Mac**, on the user's own plan, with the hub in OrbStack. Say first that it uses
+  their plan's limits. The human signs in to the program, then:
 
   ```bash
-  command -v claude          # then, if it is not in one of the probed locations:
-  echo "METASKILLS_CLAUDE_BIN=$(command -v claude)" >> "$MS/.env"
+  bash "$MS/helper/install.sh"
+  cd "$MS/docker" && ./metaskills.sh up      # gives the container the helper's token
   ```
 
-- **Authoring is constrained to text generation** — every tool is refused explicitly, because
-  authoring runs against the real library and must not be able to edit it.
-- **Spend moves to the developer's own Claude Code limits** and competes with their interactive
-  usage. Say so before enabling the `author` job.
-
-Two harnesses are selectable in Settings → Harness:
-
-| Provider | Needs | Notes |
-|---|---|---|
-| `claude-code` (default) | the `claude` binary | No token. Reports real dollar cost. |
-| `kiro-cli` | the `kiro-cli` binary (NOT `kiro`, which is the IDE) | A **different model family**, which is how a skill gets evaluated by a family other than the one that authored it. Reports **credits**, not dollars, so its spend shows as unpriced rather than $0. Set `METASKILLS_KIRO_BIN` if the probe fails. |
+  Then check **Settings → Models → Use the program on this Mac instead of an API key**. Skill tests always need
+  an API key.
 
 ### 2. Choose the path for this OS
 
@@ -148,7 +140,7 @@ Two harnesses are selectable in Settings → Harness:
 |---|---|---|
 | Native Linux, or WSL2 with systemd (`ps -p 1 -o comm=` → `systemd`) | systemd — go to 2a | Simplest; sees the real filesystem |
 | WSL2 without systemd | enable it first (below), then 2a | |
-| macOS | container — go to 2c (launchd works, but see its caveat) | Avoids the launchd secrets limitation |
+| macOS | container in OrbStack — go to 2c (launchd works, but see its caveat) | Avoids the launchd secrets limitation. Runs on demand: it does not come back after a restart |
 | Anyone who wants isolation | container — go to 2c | |
 
 Enabling systemd on WSL2 needs `sudo` and a WSL restart, so hand it to the human:
@@ -225,8 +217,14 @@ cd "$MS/docker"
 ```
 
 The container mounts only the checkout, so the default `./library` works as is. For a library
-elsewhere, add a volume for it in `docker/docker-compose.yaml` and set `METASKILLS_LIBRARY_ROOT` to
-its path inside the container.
+elsewhere, add a volume for it in `docker/docker-compose.yaml`, at the same path as on the host, then pick
+it as in step 0.
+
+**On macOS** set these in `.env` first, each as a full path: `METASKILLS_APP_DIR` (the checkout),
+`METASKILLS_REPOS_DIR` (the folder with the user's projects) and `METASKILLS_LIBRARY_DIR` (the repo with their
+skills; `$MS/library` for the empty one). Set `METASKILLS_UID` and `METASKILLS_GID` from `id -u` and `id -g`.
+`doctor` names any that is missing. Projects are mounted read-only, so the hub cannot install skills into them,
+and skill tests refuse to run. Details: `$MS/docs/setup.md`.
 
 Two gotchas already fixed in the checked-in files — know about them, don't rediscover them:
 
@@ -287,18 +285,23 @@ service on :8095.
 4. Open `http://127.0.0.1:8095/` and confirm the Dashboard loads. An empty dashboard is fine on a
    fresh install; a blank white page or console errors is not.
 
-### 4. Capture hooks — related, separate, don't redo here
+### 4. Recording sessions
 
-The UI and the capture hooks are independent. If the user wants sessions flowing into the Review
-queue, point them at the existing step:
+The hub reads the session files Claude Code, Codex and Kiro keep, when it starts and every 4 hours. Cursor is
+not supported yet. Have the user add their project folders in **Settings → Repositories**: only sessions
+started inside a registered folder are recorded, not ones started in its parent. The **Recording** column there
+switches a folder off.
+
+A container sees only the folders shared with it. OrbStack shares Claude Code's and Codex's; on Linux, follow
+`$MS/docs/setup.md`, which also lists what is kept and the limits.
+
+The Claude Code hooks are optional. They add sessions whose file is deleted or never saved, and are never
+installed unless someone asks. Run these on the host:
 
 ```bash
 npm --prefix "$MS" run ms:capture:install    # wires the hooks into ~/.claude/settings.json
-npm --prefix "$MS" run ms:capture:uninstall  # the off switch: installing the hook IS the switch
+npm --prefix "$MS" run ms:capture:uninstall  # removes them; the hub keeps reading session files
 ```
-
-The hooks apply to every Claude Code project on the machine. The hub also installs them on start
-unless `capture.autoInstall` is turned off in Settings. Full detail: `$MS/hooks/README.md`.
 
 ## Constraints
 
@@ -328,7 +331,7 @@ Report:
 4. Verification evidence: the service-state check, the `curl /api/health` response, and confirmation
    the Dashboard loaded without console errors.
 5. Whether `.env` was created, and whether `GH_TOKEN` was filled in (never echo its value).
-6. Whether the capture hooks are installed — if not, say so and point at step 4.
+6. Which project folders record sessions — if none, say so and point at step 4.
 7. Any commands the human still needs to run themselves (the `sudo` steps), as exact text — never
    claim those are done until they confirm.
 
@@ -338,4 +341,4 @@ Report:
 - `$MS/metaskills.service` — the systemd user unit (step 2a).
 - `$MS/docker/` — the compose file, Dockerfile, and `metaskills.sh` wrapper (step 2c).
 - `$MS/README.md` — setup, configuration and layout.
-- `$MS/hooks/README.md` — capture hook install (step 4).
+- `$MS/hooks/README.md` — the optional capture hooks (step 4).

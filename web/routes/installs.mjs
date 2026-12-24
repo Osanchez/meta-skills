@@ -11,7 +11,7 @@
  */
 
 import {
-  SKILL_HARNESSES, INSTALL_KINDS, InstallError, statusOf, applyInstall, updateInstalls, skillInstallSummary,
+  SKILL_HARNESSES, INSTALL_KINDS, InstallError, statusOf, applyInstall, updateInstalls, skillInstallSummary, harnessAvailability,
 } from '../../tooling/installs-lib.mjs';
 import { installRepos } from '../../tooling/repo-settings.mjs';
 import { loadMachineEnv } from '../../tooling/machine-env.mjs';
@@ -57,7 +57,12 @@ export function registerInstallRoutes(router, { ctx = installContext() } = {}) {
   const opts = async () => ({ ...ctx, repos: await ctx.repos() });
 
   router.get('/api/installs/harnesses', async (req, res) => {
-    sendJson(res, 200, { skills: SKILL_HARNESSES.map(({ id, label, dir }) => ({ id, label, dir: `~/${dir}` })) });
+    const reasons = harnessAvailability(ctx);
+    sendJson(res, 200, {
+      skills: SKILL_HARNESSES.map(({ id, label, dir }) => ({
+        id, label, dir: `~/${dir}`, unavailable: Boolean(reasons[id]), ...(reasons[id] ? { reason: reasons[id] } : {}),
+      })),
+    });
   });
 
   /** Which harnesses each skill is in — what the list view's Installed / Not installed tabs read. */
@@ -91,7 +96,7 @@ export function registerInstallRoutes(router, { ctx = installContext() } = {}) {
 
   router.post('/api/installs/update', async (req, res) => {
     const out = await withLock(() => runInstallUpdate(ctx));
-    if (out.changes.length || out.errors.length) recordAudit('install-update', { trigger: 'manual', changes: out.changes, errors: out.errors });
+    if (out.changes.some((c) => c.action !== 'skipped') || out.errors.length) recordAudit('install-update', { trigger: 'manual', changes: out.changes, errors: out.errors });
     sendJson(res, 200, out);
   });
 }

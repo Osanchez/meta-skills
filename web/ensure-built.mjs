@@ -16,7 +16,7 @@
 import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = join(__dirname, 'app');
@@ -27,6 +27,7 @@ const ROOT_DIR = join(__dirname, '..');
 const ROOT_NODE_MODULES = join(ROOT_DIR, 'node_modules');
 const ROOT_LOCK = join(ROOT_DIR, 'package-lock.json');
 const ROOT_INSTALLED_LOCK = join(ROOT_NODE_MODULES, '.package-lock.json'); // npm writes this on every install
+const INSTALLED_LOCK = join(NODE_MODULES, '.package-lock.json'); // npm writes this last
 const VITE_BIN = join(NODE_MODULES, 'vite', 'bin', 'vite.js');
 
 // Files whose change should trigger a rebuild, beyond everything under src/.
@@ -55,7 +56,24 @@ function rootDepsStale() {
   try { return statSync(ROOT_LOCK).mtimeMs > statSync(ROOT_INSTALLED_LOCK).mtimeMs; } catch { return false; }
 }
 
-export function ensureFrontendBuilt({ log = (m) => console.error(`  ${m}`) } = {}) {
+// What npm and Vite need, and nothing else: they run third-party code, and this process holds the saved keys.
+const CHILD_ENV = /^(PATH|HOME|TMPDIR|LANG|LC_.+|NODE_EXTRA_CA_CERTS|(HTTP|HTTPS|ALL|NO)_PROXY|npm_config_.+)$/i;
+const childEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => CHILD_ENV.test(name)));
+
+/**
+ * Run `node <args>` to completion; rejects on a non-zero exit. Asynchronous on purpose: a blocking
+ * call would keep the event loop, and so the server's SIGTERM handler, waiting for a whole install.
+ * Aborting `signal` kills the child.
+ */
+function runNode(args, { cwd, signal }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd, signal, env: childEnv(), stdio: 'inherit' });
+    child.once('error', reject);
+    child.once('exit', (code, sig) => (code === 0 ? resolve() : reject(new Error(`exited with ${sig ?? code}`))));
+  });
+}
+
+export async function ensureFrontendBuilt({ log = (m) => console.error(`  ${m}`), signal } = {}) {
   // 0. Root dependencies, so a bind-mounted checkout gets deps built for THIS platform (the container's
   // Linux), not the host's. Same pattern as step 1; skipped when there is no root lockfile.
   if (existsSync(ROOT_LOCK) && rootDepsStale()) {
@@ -64,18 +82,21 @@ export function ensureFrontendBuilt({ log = (m) => console.error(`  ${m}`) } = {
     else {
       try {
         log('installing root deps (npm ci)…');
-        execFileSync(process.execPath, [npm, 'ci'], { cwd: ROOT_DIR, stdio: 'inherit' });
+        await runNode([npm, 'ci'], { cwd: ROOT_DIR, signal });
       } catch { log('root dep install failed — API-backed features may be unavailable'); }
     }
   }
 
-  // 1. Dependencies. Only the fresh-checkout case; a no-op once installed.
-  if (!existsSync(NODE_MODULES)) {
+  // 1. Dependencies. Checks for Vite rather than the folder: in the container node_modules is a mount
+  // point, so it exists before anything is installed. Vite without npm's own lock file means an install
+  // was interrupted, so it runs again. `npm ci` never rewrites the lockfile, which the
+  // container may only be able to read. A no-op once installed.
+  if (!existsSync(VITE_BIN) || !existsSync(INSTALLED_LOCK)) {
     const npm = npmCliPath();
     if (!npm) { log('frontend deps missing and npm not found next to node — run `npm run ms:ui:install`'); return; }
     try {
       log('installing frontend deps (first run)…');
-      execFileSync(process.execPath, [npm, 'install'], { cwd: APP_DIR, stdio: 'inherit' });
+      await runNode([npm, 'ci'], { cwd: APP_DIR, signal });
     } catch { log('frontend dep install failed — the server will show a build-me page'); return; }
   }
 
@@ -86,7 +107,7 @@ export function ensureFrontendBuilt({ log = (m) => console.error(`  ${m}`) } = {
   if (!existsSync(VITE_BIN)) { log('vite not installed — run `npm run ms:ui:install`'); return; }
   try {
     log(builtAt ? 'frontend source changed — rebuilding…' : 'frontend not built — building…');
-    execFileSync(process.execPath, [VITE_BIN, 'build'], { cwd: APP_DIR, stdio: 'inherit' });
+    await runNode([VITE_BIN, 'build'], { cwd: APP_DIR, signal });
     log('frontend build complete.');
   } catch {
     log('frontend build failed — serving the previous build (or the build-me page). Fix with `npm run ms:ui:build`.');

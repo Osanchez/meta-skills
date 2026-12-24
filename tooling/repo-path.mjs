@@ -35,7 +35,7 @@ import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { workspaceRoot } from './workspace-root.mjs';
 
-import { REPO_ROOT } from '../lib/roots.mjs';
+import { REPO_ROOT, SUPPORT_ROOT } from '../lib/roots.mjs';
 
 /** Aliases differ per registry (`golang` vs `go-services`, `WEB_APP` vs `web-app`). */
 // Alternate names a repo may be checked out under, e.g. { 'my-app': ['my-app', 'myapp'] }.
@@ -103,7 +103,7 @@ function parseReposYaml(path) {
  * it is the file CLAUDE.md calls canonical and the daemon loads, but an agent's own shell never
  * has those variables exported, which is precisely how the two drifted apart.
  */
-export function candidates(name, { root = REPO_ROOT, env = process.env } = {}) {
+export function candidates(name, { root = SUPPORT_ROOT, env = process.env } = {}) {
   const canon = canonical(name);
   const personalEnv = parseKeyValue(join(root, '.ai-shared/personal/repo-roots.env'));
   const localConf = parseKeyValue(join(root, 'repos.local.conf'));
@@ -171,7 +171,7 @@ export function brokenOverride(name, opts = {}) {
 
 /** The repo NAMES configured in repos.yaml — the set the user means by "the configured repos". */
 export function configuredRepoNames(opts = {}) {
-  const root = opts.root ?? REPO_ROOT;
+  const root = opts.root ?? SUPPORT_ROOT;
   return Object.keys(parseReposYaml(join(root, '.ai-shared/context/repos.yaml')));
 }
 

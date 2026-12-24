@@ -11,6 +11,8 @@
 FROM ubuntu:24.04
 
 ARG NODE_VERSION=24.24.0
+# Set by BuildKit to the platform being built (amd64, arm64); other builders fall back to dpkg below.
+ARG TARGETARCH
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 python3-requests ca-certificates curl xz-utils bash util-linux \
@@ -18,8 +20,14 @@ RUN apt-get update \
 
 # Node 24 LTS (Krypton): download the tarball and SHASUMS256.txt, verify, extract to /usr/local.
 RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64) node_arch=x64 ;; \
+      arm64) node_arch=arm64 ;; \
+      *) echo "unsupported architecture: $arch (amd64 or arm64 only)" >&2; exit 1 ;; \
+    esac; \
     base="https://nodejs.org/dist/v${NODE_VERSION}"; \
-    tarball="node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
     cd /tmp; \
     curl -fsSLO "${base}/${tarball}"; \
     curl -fsSLO "${base}/SHASUMS256.txt"; \

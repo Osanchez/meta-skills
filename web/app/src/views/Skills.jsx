@@ -21,9 +21,10 @@ import { SearchBox } from '../components/SearchBox.jsx';
 import { searchItems } from '../search.js';
 import { skillRecord, skillSchema } from '../skillSearch.js';
 import { useEvalQueue, liveEntryFor } from '../hooks/useEvalQueue.js';
-import { InstallSummary } from '../components/InstallDialog.jsx';
+import { InstallSummary, InstallButton } from '../components/InstallDialog.jsx';
 import { formatTimestamp, formatUtc } from '../time.js';
 import { LifecycleBadge, RevisionBadge, CorrectionsNote, lifecycleLabel } from '../components/LibraryLifecycle.jsx';
+import { Needs, NeedsPills, needsPills, Credits, ClashBadge, NotAgentTestedBadge, clashText } from '../components/SkillFacts.jsx';
 
 function rel(iso) {
   return formatTimestamp(iso, { fallback: '' });
@@ -111,8 +112,8 @@ function CreateSkill({ onClose }) {
                 Draft written and checked{result.gateResult ? `: structure ${result.gateResult.structureScore}/100, free checks ${result.gateResult.overallPass ? 'pass' : 'FAIL'}` : ''}.
               </p>
               <p className="mt-1 text-xs text-muted">
-                This is a draft waiting for review, so nothing is live yet. It can't be approved until it
-                has a real test and a live agent run has measured it. You can keep working on it in the
+                This is a draft waiting for review, so nothing is live yet. It needs a real
+                test, and an agent run that measures it or your written reason for approving without one. You can keep working on it in the
                 review queue, by hand or with an agent.
               </p>
               <Link className="btn btn-primary mt-2 inline-block !py-1" to={`/review?candidate=${encodeURIComponent(result.candidateId)}`}>
@@ -191,14 +192,14 @@ const INSTALL_TABS = [
 ];
 
 
-const SOURCE_LABEL = { github: 'GitHub', metaskill: 'meta skill', manual: 'manual' };
+const SOURCE_LABEL = { github: 'GitHub', metaskill: 'meta skill', credited: 'credited', manual: 'manual' };
 const repoName = (r) => (r === 'all' ? 'not repo-specific' : r);
 
 /**
  * The skills table's columns. Facts that used to sit as chips beside the name (category, source,
  * repos, the health flags) are columns now, most of them hidden until someone turns them on.
  */
-function skillColumns({ installs, observedSessions }) {
+export function skillColumns({ installs, observedSessions, domains = false }) {
   const inst = (s) => installs?.skills?.[s.name] ?? null;
   const installedWhere = (s) => {
     const i = inst(s);
@@ -210,9 +211,19 @@ function skillColumns({ installs, observedSessions }) {
       id: 'name', label: 'Skill', hideable: false, width: 260,
       value: (s) => s.name, filter: 'text',
       render: (s) => (
-        <div className="min-w-0 font-medium text-ink" title={s.description || undefined}>{s.name}</div>
+        <div className="min-w-0 font-medium text-ink" title={s.description || undefined}>
+          {/* A link, so the row opens from the keyboard too. */}
+          <Link className="hover:underline" to={`/assets/skills/${s.name}`} onClick={(e) => e.stopPropagation()}>{s.name}</Link>
+          {s.clash || s.notAgentTested ? <div className="mt-1 flex flex-wrap gap-1"><ClashBadge clash={s.clash} /><NotAgentTestedBadge show={s.notAgentTested} /></div> : null}
+        </div>
       ),
     },
+    // Only a library with a folder per domain has one to show.
+    ...(domains ? [{
+      id: 'domain', label: 'Domain', width: 150, filter: 'values', defaultFilter: true, quickFilter: true,
+      title: 'The folder in the library that holds the skill.',
+      value: (s) => s.domain ?? null, filterValues: (s) => s.clash ?? s.domain ?? null,
+    }] : []),
     {
       id: 'score', label: 'Score', width: 96, filter: 'range', defaultFilter: true,
       title: 'One score out of 100 that combines every check. It is the same number the skill page shows.',
@@ -256,8 +267,14 @@ function skillColumns({ installs, observedSessions }) {
       },
     },
     {
+      id: 'needs', label: 'Needs', width: 150, filter: 'values',
+      title: 'Keys, paid services and MCP servers the skill says it needs. Open the skill for the whole list.',
+      value: (s) => (s.requires?.declared ? needsPills(s.requires).map(([label]) => label) : ['none declared']),
+      render: (s) => <NeedsPills requires={s.requires} />,
+    },
+    {
       id: 'used', label: 'Used in', width: 110, filter: 'range',
-      title: `Real work sessions that loaded this skill${observedSessions != null ? `, out of ${observedSessions} recorded` : ''}. Test runs are left out, and so is any machine without the capture hooks installed.`,
+      title: `Real work sessions that loaded this skill${observedSessions != null ? `, out of ${observedSessions} recorded` : ''}. Test runs are left out, and so are projects the hub doesn't record.`,
       value: (s) => s.usage?.sessions ?? null,
       render: (s) => (s.usage == null ? <span className="text-muted" title="The session corpus could not be read.">—</span>
         : s.usage.sessions ? <span className="whitespace-nowrap tabular-nums">{s.usage.sessions} session{s.usage.sessions === 1 ? '' : 's'}</span>
@@ -299,9 +316,10 @@ function skillColumns({ installs, observedSessions }) {
     { id: 'tags', label: 'Tags', width: 200, defaultHidden: true, filter: 'values', value: (s) => s.tags ?? [], render: (s) => <span className="text-xs text-muted">{(s.tags ?? []).join(', ') || '—'}</span> },
     {
       id: 'source', label: 'Source', width: 110, defaultHidden: true, filter: 'values',
-      title: 'Where the skill came from: written by hand, drafted by the meta-skills pipeline, or installed from GitHub.',
+      title: 'Where the skill came from: written by hand, drafted by the meta-skills pipeline, installed from GitHub, or adapted from the credited work.',
       value: (s) => (s.source ? SOURCE_LABEL[s.source.kind] ?? s.source.kind : null),
-      render: (s) => (s.source ? <span title={s.source.detail || ''}>{SOURCE_LABEL[s.source.kind] ?? s.source.kind}</span> : <span className="text-muted">—</span>),
+      render: (s) => (s.source?.kind === 'credited' ? <span className="text-xs" onClick={(e) => e.stopPropagation()}><Credits credits={s.credits ?? []} /></span>
+        : s.source ? <span title={s.source.detail || ''}>{SOURCE_LABEL[s.source.kind] ?? s.source.kind}</span> : <span className="text-muted">—</span>),
     },
     { id: 'owner', label: 'Owner', width: 150, defaultHidden: true, filter: 'values', quickFilter: true, value: (s) => s.owner || null,
       render: (s) => <span className="flex items-center gap-1.5 whitespace-nowrap text-muted"><Avatar name={s.owner} /><span className="text-xs">{s.owner || '—'}</span></span> },
@@ -312,6 +330,31 @@ function skillColumns({ installs, observedSessions }) {
       render: (s) => (s.health?.safetyPass === false ? <span className="text-bad">problem</span> : <span className="text-muted">ok</span>) },
     { id: 'license', label: 'License', width: 110, defaultHidden: true, filter: 'values', value: (s) => s.license || null },
   ];
+}
+
+/**
+ * The hub's own starter skills. They are not in the library, so there is nothing to score, edit or
+ * open: only what each one does, what it needs, and installing it.
+ */
+export function HubSkills({ skills }) {
+  if (!skills.length) return null;
+  return (
+    <Card>
+      <SectionTitle info="These come with the hub, not with your library. They are read-only and have no score." right={`${skills.length}`}>Hub skills</SectionTitle>
+      <ul className="mt-2 divide-y divide-hair" data-testid="hub-skills">
+        {skills.map((s) => (
+          <li key={s.name} className="flex flex-wrap items-start justify-between gap-3 py-3">
+            <div className="min-w-0 flex-1 basis-60">
+              <div className="break-words text-sm font-medium text-ink">{s.name}</div>
+              {s.description ? <p className="mt-0.5 line-clamp-3 text-xs text-muted" title={s.description}>{s.description}</p> : null}
+              <div className="mt-1.5"><NeedsPills requires={s.requires} /></div>
+            </div>
+            <InstallButton kind="skill" name={s.name} />
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
 }
 
 function SkillList() {
@@ -325,18 +368,18 @@ function SkillList() {
   const [creating, setCreating] = useState(false);
 
   // One record per skill, joined to its install state, so search and tabs read the same thing.
-  const records = useMemo(() => new Map((data?.skills || []).map((s) => [s.name, skillRecord(s, installs?.skills?.[s.name] ?? null)])), [data, installs]);
-  const schema = useMemo(() => skillSchema((s) => records.get(s.name)), [records]);
+  const records = useMemo(() => new Map([...(data?.skills || []), ...(data?.hubSkills || [])].map((s) => [s.name, skillRecord(s, installs?.skills?.[s.name] ?? null)])), [data, installs]);
+  const domains = (data?.skills || []).some((s) => s.domain);
+  const schema = useMemo(() => skillSchema((s) => records.get(s.name), domains
+    ? { domain: { get: (s) => s.clash ?? s.domain, help: 'the folder in the library, e.g. general' } } : {}), [records, domains]);
   const isInstalled = (s) => (records.get(s.name)?.installed?.length ?? 0) > 0;
-  const columns = useMemo(() => skillColumns({ installs, observedSessions: data?.observedSessions }), [installs, data]);
+  const columns = useMemo(() => skillColumns({ installs, observedSessions: data?.observedSessions, domains }), [installs, data, domains]);
 
-  const { filtered, warnings } = useMemo(() => {
+  const { filtered, hub, warnings } = useMemo(() => {
     const searched = searchItems(data?.skills || [], q, schema);
-    let list = searched.items;
-    if (installs?.skills && installTab !== 'all') {
-      list = list.filter((s) => (installTab === 'installed' ? isInstalled(s) : !isInstalled(s)));
-    }
-    return { filtered: list, warnings: searched.warnings };
+    const inTab = (list) => (installs?.skills && installTab !== 'all'
+      ? list.filter((s) => (installTab === 'installed' ? isInstalled(s) : !isInstalled(s))) : list);
+    return { filtered: inTab(searched.items), hub: inTab(searchItems(data?.hubSkills || [], q, schema).items), warnings: searched.warnings };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, q, installs, installTab, schema, records]);
 
@@ -376,6 +419,8 @@ function SkillList() {
           defaultSort={{ id: 'name', dir: 'asc' }} empty="No skill matches."
           onRowClick={(s) => nav(`/assets/skills/${s.name}`)} />
       </Card>
+
+      <HubSkills skills={hub} />
     </div>
   );
 }
@@ -437,7 +482,7 @@ function ExternalSource({ name, onUpdated }) {
     setResult(null);
     try {
       const r = await api.updateExternalSkill(name, ext.modified || force);
-      setResult({ ok: r.sync ? r.sync.code === 0 : true, text: r.sync ? (r.sync.code === 0 ? 'Updated, and ai:sync copied it to every repo.' : `Updated, but ai:sync failed:\n${r.sync.tail}`) : 'Already up to date.' });
+      setResult({ ok: r.sync ? r.sync.code === 0 : true, text: updateText(r), warnings: r.warnings ?? [] });
       reload();
       onUpdated?.();
     } catch (e) {
@@ -449,7 +494,7 @@ function ExternalSource({ name, onUpdated }) {
 
   return (
     <div className="well p-3 space-y-2">
-      <SectionTitle info="Installed from GitHub with `npm run ai:skills:install`. Update pulls the newest files from GitHub into the library's .ai-shared/skills, then runs the library's sync step if it has one.">
+      <SectionTitle info="Installed from GitHub with `npm run ai:skills:install`. Update pulls the newest files from GitHub into the library, then runs the library's sync step if it has one.">
         External source
       </SectionTitle>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -475,8 +520,32 @@ function ExternalSource({ name, onUpdated }) {
       </div>
       {ext.modified ? <div className="text-xs text-warn">This skill has local edits. Updating will replace them.</div> : null}
       {result ? <pre className={`whitespace-pre-wrap text-xs ${result.ok ? 'text-ok' : 'text-bad'}`}>{result.text}</pre> : null}
+      <UpdateWarnings warnings={result?.warnings} />
     </div>
   );
+}
+
+/** What an update from GitHub did. A library without a sync step answers code 0 and says so in its tail. */
+export function updateText(r) {
+  if (!r.updated) return 'Already up to date.';
+  if (!r.sync || /^no sync step/.test(r.sync.tail ?? '')) return 'Updated in the library.';
+  return r.sync.code === 0 ? 'Updated, and ai:sync copied it to every repo.' : `Updated, but ai:sync failed:\n${r.sync.tail}`;
+}
+
+export function UpdateWarnings({ warnings }) {
+  if (!warnings?.length) return null;
+  return (
+    <div className="text-xs text-warn" role="status">
+      Check these:
+      <ul className="mt-1 list-disc space-y-0.5 break-words pl-4">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+    </div>
+  );
+}
+
+/** The Source figure. Credited work shows its author, project and licence, with the link. */
+export function SourceStat({ d }) {
+  if (d.source?.kind !== 'credited') return <Stat k="Source" v={d.source?.label || '—'} sub={d.source?.detail || ''} />;
+  return <div className="min-w-0"><div className="break-words font-display text-sm font-semibold"><Credits credits={d.credits} /></div><div className="eyebrow">Source</div></div>;
 }
 
 function Overview({ d, reload }) {
@@ -495,7 +564,7 @@ function Overview({ d, reload }) {
         </div>
       ) : null}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-        <Stat k="Source" v={d.source?.label || '—'} sub={d.source?.detail || ''} />
+        <SourceStat d={d} />
         <Stat k="Revision" v={`rev ${o.commitCount}`} sub={rel(o.lastChangedAt ?? o.lastModifiedAt)} />
         <Stat k="Score" v={d.score ? `${d.score.score}/100` : '—'}
           sub={d.score ? (d.score.reasons[0] || 'all evidence in') : ''} />
@@ -507,6 +576,10 @@ function Overview({ d, reload }) {
           <span>Contributors:</span>{o.contributors.map((n) => <Avatar key={n} name={n} />)}
         </div>
       ) : null}
+
+      {d.credits?.length && d.source?.kind !== 'credited' ? <p className="text-sm text-muted">Credits: <Credits credits={d.credits} /></p> : null}
+
+      <Needs requires={d.requires} />
 
       <ExternalSource name={d.name} onUpdated={reload} />
 
@@ -528,11 +601,11 @@ function Overview({ d, reload }) {
               </div>
               <p className="mt-1 text-xs text-muted">
                 {u.usedIn === 0
-                  ? 'Never seen in use. That does not prove nobody uses it: only machines with the capture hooks installed are counted.'
+                  ? 'Never seen in use. That does not prove nobody uses it: only projects the hub records are counted.'
                   : <>Used in {u.usedIn30d} session{u.usedIn30d === 1 ? '' : 's'} in the last 30 days · last {rel(u.lastUsedAt) || '—'}.</>}
               </p>
               {u.usedIn > 0
-                ? <p className="mt-1 text-[11px] text-muted opacity-80">Machines without the capture hooks are not counted, so real use is probably higher.</p>
+                ? <p className="mt-1 text-[11px] text-muted opacity-80">Projects the hub doesn't record are not counted, so real use is probably higher.</p>
                 : null}
             </>
           ) : <Empty>Usage data unavailable. The session store could not be read.</Empty>}
@@ -865,7 +938,7 @@ function ScoreBreakdown({ d }) {
       what: 'A test under tests/ that an agent\'s work can be graded against, with a known-good and a known-bad example answer.',
       caveat: 'All or nothing. An unfinished starter template does not count.',
       todo: c.tests.earned === 0
-        ? 'Write one under .ai-shared/skills/' + d.name + '/tests/. Without a test nothing can measure this skill, so the last 50 points are out of reach.'
+        ? 'Write one in the tests/ folder under the path that `node cli.mjs skill:path ' + d.name + ' --evals` prints. Without a test nothing can measure this skill, so the last 50 points are out of reach.'
         : null,
     },
     {
@@ -1079,8 +1152,8 @@ function DraftTest({ name, onApplied }) {
                 </button>
               ) : (
                 <p className="text-[11px] text-muted">
-                  The one automatic revision is used up. To fix it further, edit the files under
-                  .ai-shared/skills/{name}/tests/ and reload this tab.
+                  The one automatic revision is used up. To fix it further, edit the files in tests/
+                  under the path that <code>node cli.mjs skill:path {name} --evals</code> prints, and reload this tab.
                 </p>
               )}
             </>
@@ -1709,7 +1782,7 @@ const VIA_LABEL = {
 /**
  * USAGE — every time this skill was actually used, newest first, mapped to the session it happened
  * in and to what the person had asked at that point. Click a row for the steps around the call.
- * Observed from captured sessions only, so machines without the capture hooks are invisible.
+ * Observed from captured sessions only, so work in projects the hub doesn't record is invisible.
  */
 /**
  * Draft a contract case from one real use, edit it, then check and save it. Saving is refused
@@ -1798,7 +1871,7 @@ function UsageHistory({ name }) {
         {events.length
           ? <>Used {events.length} time{events.length === 1 ? '' : 's'} in {sessions} of {data.observedSessions} captured sessions.</>
           : <>Never seen in use across {data.observedSessions} captured sessions.</>}
-        {' '}{data.evalRunsExcluded} test run(s) left out. Machines without the capture hooks aren't counted, so real use is probably higher.
+        {' '}{data.evalRunsExcluded} test run(s) left out. Projects the hub doesn't record aren't counted, so real use is probably higher.
       </p>
       {events.length > 0 && (
         <>
@@ -2060,7 +2133,7 @@ function flattenTree(nodes, prefix = '', out = { files: [], dirs: [] }) {
   return out;
 }
 
-/** The LIVE skill package — read-only. `.ai-shared/skills/` is written by `ai:sync` after a merge,
+/** The LIVE skill package — read-only. The library changes only through a merge,
  *  never from here, so no write callbacks are passed and the editor stays hidden. */
 function Files({ name, tree }) {
   const [openPath, setOpenPath] = useUrlState('file', 'SKILL.md');
@@ -2071,7 +2144,7 @@ function Files({ name, tree }) {
       rootName={name} files={files} dirs={dirs}
       openPath={openPath} onOpen={setOpenPath}
       file={{ content: file.data?.content, loading: file.loading, error: file.error }}
-      headerInfo="The installed skill, read-only. To change it, edit a draft in the review queue. This folder is rewritten by ai:sync after a merge."
+      headerInfo="The installed skill, read-only. To change it, edit a draft in the review queue. This folder changes when the draft is merged."
     />
   );
 }
@@ -2080,17 +2153,24 @@ function SkillDetail({ name }) {
   const nav = useNavigate();
   const { data, loading, error, reload } = useApi(() => api.skill(name), [name]);
   const [tab, setTab] = useUrlState('tab', 'Overview');
-  if (loading) return <Loading label={`Loading ${name}…`} />;
+  // A reload keeps the page, so what an action just reported stays readable.
+  if (loading && data?.name !== name) return <Loading label={`Loading ${name}…`} />;
   if (error) return <ErrorNote error={error} />;
   const d = data;
   return (
     <div className="space-y-5">
       <button className="btn" onClick={() => nav('/assets/skills')}>← All skills</button>
       <Card>
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="font-display text-2xl font-semibold text-ink">{d.name}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 className="min-w-0 break-words font-display text-2xl font-semibold text-ink">{d.name}</h2>
+            {d.domain ? <Pill title="The folder in the library that holds this skill">{d.domain}</Pill> : null}
+            <ClashBadge clash={d.clash} />
+            <NotAgentTestedBadge show={d.notAgentTested} />
+          </div>
           <span className="text-xs text-muted">rev {d.ownership.commitCount} · {rel(d.ownership.lastChangedAt ?? d.ownership.lastModifiedAt)}</span>
         </div>
+        {d.clash ? <p className="mt-2 text-xs text-bad">{clashText(d.clash)}</p> : null}
         <div className="mt-3">
           <HealthStrip score={d.score} category={d.category} revision={d.ownership.commitCount}
             safetyBlocked={d.score?.safetyBlocked} safetyPatterns={d.score?.safetyPatterns} />

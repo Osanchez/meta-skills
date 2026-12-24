@@ -14,7 +14,7 @@ This guide covers everything from scratch: what a skill is, how to write one, ho
 
 The three are not equally strong claims, and the record keeps them apart. A clustered skill is distilled from work that actually happened. A described one is somebody's idea of a useful skill — the candidate stores the brief and carries `trigger: manual`, so a later reader can tell which they are looking at. **Neither is evidence that the skill helps.** Only Tier 3 is.
 
-Every path ends in the same place: a draft in the review queue that a human must approve, and which **cannot be approved until Tier 3 has measured it**. See [How a skill is graded](#how-a-skill-is-graded).
+Every path ends in the same place: a draft in the review queue that a human must approve, and which **needs a Tier-3 measurement, or your written reason for going without one**. See [How a skill is graded](#how-a-skill-is-graded).
 
 ---
 
@@ -27,9 +27,9 @@ Four steps, cheapest first. The Command Center shows this ladder live on every s
 | Structure & budget | Is it *shaped* like a good skill? | free | advisory (Structure gate ≥ 85 is required to approve) |
 | Safety | Could following it cause harm? | free | **yes** |
 | Calibration | Can its tests tell a right answer from a wrong one? | free | required before a Tier-3 number means anything |
-| Tier 3 (empirical) | **Does it actually help?** | **real money** | required to approve |
+| Tier 3 (empirical) | **Does it actually help?** | **real money** | required to approve, unless you give a reason |
 
-**The first two prove almost nothing about usefulness.** Measured on this corpus, 33 of 35 skills score exactly 100/100 on the structural rubric — it verifies template compliance. A skill can pass every free check and be useless, or actively cost more than it saves. That is the entire reason approval requires Tier 3.
+**The first two prove almost nothing about usefulness.** Measured on this corpus, 33 of 35 skills score exactly 100/100 on the structural rubric — it verifies template compliance. A skill can pass every free check and be useless, or actively cost more than it saves. That is the entire reason approval asks for Tier 3.
 
 ### Your skill needs tests, and its tests need fixtures
 
@@ -38,6 +38,8 @@ A skill with no tests can never get past the free gates, so it can never be appr
 ```
 .ai-shared/skills/<name>/tests/<test-name>.md
 ```
+
+In a library that sorts skills by domain, tests are kept out of the repo. `node cli.mjs skill:path <name> --evals`, run in the meta-skills checkout, prints the folder that holds `tests/`.
 
 That one file is the whole test — frontmatter, the task, the assertions, and both example answers:
 
@@ -93,7 +95,7 @@ Test `kind:` matters. `lift` (the default) is written so the baseline **fails** 
 - The candidate is awaiting review
 - The free gates have run and pass, with **Structure gate ≥ 85**
 - The **advisory rubric passes** — a higher bar for new candidates than the shipped corpus is held to, deliberately, because it costs nothing already in flight
-- **Tier 3 has been run** for the skill
+- **Tier 3 has been run** for the skill. If this is the only check that fails, and no agent run has failed, you can approve without it by giving a reason. The skill then shows "Not agent-tested" until a Tier-3 result exists
 
 Approval is enforced server-side, not just by a greyed-out button. All of it is visible in the review detail view, every condition listed whether it passed or not.
 
@@ -108,11 +110,22 @@ A skill is **not**:
 - A configuration file for the pipeline
 - A generated output — skills are the canonical source
 
-The canonical location for all skills is:
+The canonical location of a skill depends on the library's layout:
 
 ```
-.ai-shared/skills/<skill-name>/SKILL.md
+.ai-shared/skills/<skill-name>/SKILL.md      an .ai-shared library
+<domain>/skills/<skill-name>/SKILL.md        a domain library
 ```
+
+The rest of this guide writes `.ai-shared/skills/`. To find a skill in either layout, run this in the meta-skills checkout:
+
+```bash
+node cli.mjs skill:path <skill-name>            # its SKILL.md, references/, scripts/ and assets/
+node cli.mjs skill:path <skill-name> --evals    # its eval-contract.md and tests/
+node cli.mjs library:path --support             # the folder whose .ai-shared/ holds guides, probes and repos.yaml
+```
+
+A domain library has [rules of its own](#rules-in-a-domain-library).
 
 This canonical source is the only thing you ever edit. Claude Code loads it natively from the global install (`~/.claude/skills`); `npm run ai:sync` also projects a copy into every registered repo's `.claude/skills/`, `.cursor/skills/`, and `.kiro/skills/` directories, and every IDE/agent (Cursor, Kiro, Copilot, Codex) additionally reads it via a generated `<available_skills>` block plus `npx openskills read <skill-name>`. Never hand-edit a projected copy — `ai:sync` overwrites it and `ai:check` hash-verifies it against the canonical source. The Context MCP server does not serve skill content at all.
 
@@ -238,6 +251,45 @@ metadata:
     lastReviewed: "2026-06-26"
 ---
 ```
+
+### What the skill needs
+
+Declare every key, paid service, MCP server and non-standard command the procedure uses, so a person knows before installing it:
+
+```yaml
+metadata:
+  requires-env: "ELEVENLABS_API_KEY; MESHY_API_KEY (optional)"
+  requires-services: "ElevenLabs (paid); Meshy (paid, optional)"
+  requires-mcp: "unity-mcp"
+  requires-tools: "ffmpeg; blender (optional)"
+```
+
+- Names only, never values.
+- Separate items with `;`, at most 12 per key. Items are required unless marked `(optional)`. `(paid)` is for services only.
+- Put each key directly under `metadata:`, indented two spaces, as one double-quoted line. Any other form is an error.
+- Leave out a key with nothing to declare.
+
+### Credit for someone else's work
+
+A skill that comes from or adapts someone else's work says so in the frontmatter:
+
+```yaml
+metadata:
+  credits: "<author>, <project> (<licence>), <https url>"
+```
+
+Separate several with `;`, and write `no licence stated` when there is none. Also add an "Adapted from" line to the body and keep the original `LICENSE` file in the skill's folder. Never guess an author.
+
+### Rules in a domain library
+
+A domain library may be public and can have readers who do not use this hub, so a skill there must stand alone:
+
+- `description` is one double-quoted line of at most 1024 characters, not a `|` block.
+- The body contains a worked example.
+- `metadata.skillport.repos` is `all` or left out. A repo key is a private name.
+- No machine paths, no `.ai-shared/` paths and no secrets. Links stay inside the skill's folder.
+- The name is not used in another domain.
+- `eval-contract.md` and `tests/` do not go in the skill's folder. They stay in the hub's private support folder.
 
 ### Skill body
 

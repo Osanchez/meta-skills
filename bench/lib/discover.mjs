@@ -1,8 +1,8 @@
 /**
  * discover.mjs — find and parse the per-skill test files under a skills directory.
  *
- * A skill's tests live beside it at `.ai-shared/skills/<skill>/tests/*.md` (versioned with the
- * skill, excluded from the installed package so the grading rubric never ships into the agent's
+ * A skill's tests live beside it at `.ai-shared/skills/<skill>/tests/*.md`, or for a domain library in
+ * its private evals folder (lib/skill-locator.mjs evalDirFor). They are versioned with the skill and excluded from the installed package so the grading rubric never ships into the agent's
  * own ~/.claude/skills). This is the one place that enumerates them, so the eval report and the
  * future A/B runner discover the same set and cannot drift.
  *
@@ -13,14 +13,30 @@
  */
 
 import { readdirSync, existsSync, readFileSync } from 'node:fs';
-import { join, basename, dirname } from 'node:path';
+import { join, basename, dirname, resolve } from 'node:path';
+import { LIBRARY_LAYOUT, LIVE_SKILLS_DIR } from '../../lib/roots.mjs';
+import { evalDirFor, listSkills } from '../../lib/skill-locator.mjs';
 import { parseTestFile } from './test-spec.mjs';
 import { parseContract } from './contract.mjs';
+
+/** Is `skillsDir` the live library of a domain layout, where it holds only the skills' evals? */
+export const isLiveDomain = (skillsDir) => LIBRARY_LAYOUT === 'domain' && resolve(skillsDir) === LIVE_SKILLS_DIR;
+
+/**
+ * The skill names under a skills root, sorted. A domain library is asked for its skills: its evals
+ * folder may still hold those of a removed skill, and holds none for a skill nobody has measured.
+ */
+export function skillNames(skillsDir) {
+  if (isLiveDomain(skillsDir)) return listSkills(skillsDir).map((s) => s.name);
+  if (!existsSync(skillsDir)) return [];
+  return readdirSync(skillsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => d.name).sort();
+}
 
 /** The single-file trajectory eval for an action/plan skill: `<skill>/eval-contract.md`, or null.
  *  Parse errors are returned (never thrown) so a caller reports them beside test-file errors. */
 export function discoverContract(skillDir) {
-  const path = join(skillDir, 'eval-contract.md');
+  const path = join(evalDirFor(skillDir), 'eval-contract.md');
   if (!existsSync(path)) return { contract: null, errors: [] };
   return parseContract(readFileSync(path, 'utf8'), { path });
 }
@@ -33,7 +49,7 @@ export function discoverContract(skillDir) {
  */
 const SKILL_TEST_DOCS = new Set(['README.md', 'contract.md']);
 export function discoverSkillTestsFor(skillDir) {
-  const testsDir = join(skillDir, 'tests');
+  const testsDir = join(evalDirFor(skillDir), 'tests');
   if (!existsSync(testsDir)) return { specs: [], errors: [], files: [] };
   const files = readdirSync(testsDir).filter((n) => n.endsWith('.md') && !SKILL_TEST_DOCS.has(n)).sort();
   const specs = [];
@@ -77,9 +93,7 @@ export function discoverProbes(probesDir, skillsDir = join(dirname(probesDir), '
   if (!existsSync(probesDir)) return { specs: [], errors: [], files: [] };
   // `targets` must name real skills. A typo would label a probe as aimed at a skill that does not
   // exist, and the skill it was really meant for would show no probe aimed at it.
-  const knownSkills = existsSync(skillsDir)
-    ? new Set(readdirSync(skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name))
-    : null;
+  const knownSkills = isLiveDomain(skillsDir) || existsSync(skillsDir) ? new Set(skillNames(skillsDir)) : null;
   const all = readdirSync(probesDir).filter((n) => n.endsWith('.md')).sort();
   const files = all.filter((n) => n.endsWith('.test.md'));
   const specs = [];
@@ -114,13 +128,11 @@ export function discoverProbes(probesDir, skillsDir = join(dirname(probesDir), '
 
 /** Walk a skills root and parse every skill's tests. Skills with no tests/ dir are omitted. */
 export function discoverSkillTests(skillsDir) {
-  if (!existsSync(skillsDir)) return [];
   const out = [];
-  for (const d of readdirSync(skillsDir, { withFileTypes: true })) {
-    if (!d.isDirectory()) continue;
-    const skillDir = join(skillsDir, d.name);
-    if (!existsSync(join(skillDir, 'tests'))) continue;
-    out.push({ skill: d.name, ...discoverSkillTestsFor(skillDir) });
+  for (const skill of skillNames(skillsDir)) {
+    const evals = join(skillsDir, skill);
+    if (!existsSync(join(evals, 'tests'))) continue;
+    out.push({ skill, ...discoverSkillTestsFor(evals) });
   }
   return out;
 }

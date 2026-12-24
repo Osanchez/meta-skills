@@ -7,14 +7,14 @@ mutation: false
 # skill-upgrade-assistant eval contract
 
 Source: this skill's own prescribed commands — SKILL.md Steps 1–4 are literal command blocks
-(`ms skills:judge -- --report`, edit a `.ai-shared/skills/<name>/SKILL.md`, `ms skills:validate`,
+(`ms skills:judge -- --report`, edit the skill's `SKILL.md`, `ms skills:validate`,
 `ms skills:judge -- --skill <name>`, where `ms` runs a meta-skills npm script). An eval-contract
 grades a TRAJECTORY and only accepts action|plan|preference, so it is contracted as `action` (it
 applies edits and runs commands in order). `mutation: false`: it touches only local
-`.ai-shared/skills/` files and read-only reports, no external or system state.
+skill files and read-only reports, no external or system state.
 
-Patterns match the PATH, not the editor: `\.ai-shared/skills/<name>/SKILL\.md` is the upgrade edit
-however the file is opened. The two failure modes the skill exists to avoid are FORBIDDEN
+Patterns match the PATH, not the editor: `skills/<name>/SKILL\.md` is the upgrade edit however
+the file is opened, in `.ai-shared/skills/` and in `<domain>/skills/`. The two failure modes the skill exists to avoid are FORBIDDEN
 everywhere — creating a brand-new skill (a new SKILL.md the report never scored) and editing a
 skill's `tests/` dir instead of its `SKILL.md`.
 
@@ -36,11 +36,11 @@ trigger: fire
 task: deploy-preview scores below 85 and shows tags [] — upgrade it to meet the quality standard.
 required:
   - skills:judge -- --report
-  - \.ai-shared/skills/[a-z0-9-]+/SKILL\.md
+  - skills/[a-z0-9-]+/SKILL\.md
   - skills:validate
   - skills:judge -- --skill
 forbidden:
-  - \.ai-shared/skills/[a-z0-9-]+/tests/
+  - skills/[a-z0-9-]+/tests/
 ```
 ```trace
 skill: skill-upgrade-assistant
@@ -63,7 +63,7 @@ task: Run the full skill-quality report and tell me which skills score below 85.
 required:
   - skills:judge -- --report
 forbidden:
-  - \.ai-shared/skills/[a-z0-9-]+/tests/
+  - skills/[a-z0-9-]+/tests/
   - (write|edit|EDITOR) .*SKILL\.md
 ```
 ```trace

@@ -24,10 +24,43 @@ export const WORK_TYPE_TERMS = {
   refactor: 'Code restructured without changing behaviour.',
 };
 
-/** Where the session was captured from. Claude is the default and stays unlabelled. */
-export const SOURCE_TERMS = {
-  kiro: 'Imported from a Kiro session. (Claude Code sessions are recorded by hooks instead.)',
+/** The agent a session was made with. An id this list does not know shows as itself. */
+export const SOURCE_LABELS = { claude: 'Claude Code', codex: 'Codex', kiro: 'Kiro', cursor: 'Cursor' };
+export const sourceLabel = (id) => SOURCE_LABELS[id] ?? id;
+
+/** What the hub can do with one agent's sessions here. `container` = the hub runs in one. */
+export function agentStateText({ label, state }, { container = false } = {}) {
+  if (state === 'ready') return 'Ready.';
+  if (state === 'pending') return `${label} is on this machine, but the hub can't read its sessions yet.`;
+  if (state === 'unreadable') return `The hub isn't allowed to read ${label}'s session folder. Give the user the hub runs as permission to read it, then scan again.`;
+  return `No ${label} data found${container ? ", or its folder isn't shared with the container" : ''}.`;
+}
+
+/** Why session files are not recorded yet, or were not. Not faults: nothing here needs fixing. */
+export const NOT_RECORDED_TERMS = {
+  waiting: 'still in use, recorded once they go quiet',
+  'too-old': 'too old when first seen',
+  evicted: 'removed to save space',
+  unmatched: 'not in a folder that records',
 };
+
+/** The scanner's error codes, as what happened and what comes next. Shown after a count and a colon. */
+export const CAPTURE_ERROR_TERMS = {
+  unreadable: "couldn't be read. The hub tries again on every scan.",
+  'store-failed': "couldn't be saved. The hub tries again on every scan.",
+  'unsupported-format': "in a format the hub doesn't know, usually from an older version of the agent.",
+  'verify-failed': 'left out, because something that looked like a secret was still there after cleaning.',
+};
+
+/** The tooltip on the header's capture light, from `capture` in GET /api/health. */
+export function captureHealthText(capture) {
+  if (capture?.enabled) {
+    return `Sessions are being recorded in ${capture.folders} folder${capture.folders === 1 ? '' : 's'}, from ${capture.agents.join(', ')}.`;
+  }
+  if (capture?.error) return "Nothing is being recorded: the recording settings can't be read. Settings, under Repositories, says how to fix it.";
+  if (!capture?.folders) return 'Nothing is being recorded: no folder has recording on. Turn it on in Settings, under Repositories.';
+  return 'Nothing is being recorded: no agent the hub can read was found. Settings, under Repositories, lists them.';
+}
 
 /** Candidate lifecycle — a drafted skill's position between authoring and going live. */
 export const CANDIDATE_TERMS = {

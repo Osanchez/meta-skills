@@ -64,6 +64,22 @@ export function isAllowedHost(hostHeader, port) {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === `[::1]`;
 }
 
+/**
+ * Why a request may not change state, as {status, error}, or null. The Host check alone does not stop
+ * another web page: a browser sends its POST here with a good Host, and the page need not read the reply.
+ *  - A browser always names the page's origin on such a request, so any origin but this hub's own is
+ *    refused. `Origin: null` (a sandboxed page or a file) is not ours either. curl and scripts send none.
+ *  - A body must say it is JSON, which another page cannot do without a preflight, and that is refused.
+ */
+export function writeRefusal(req) {
+  if (req.method === 'GET' || req.method === 'HEAD') return null;
+  const { origin, host } = req.headers;
+  if (origin !== undefined && origin !== `http://${host}`) return { status: 403, error: 'requests from another web page are not allowed' };
+  const hasBody = req.headers['transfer-encoding'] !== undefined || Number(req.headers['content-length']) > 0;
+  if (hasBody && !/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return { status: 415, error: 'send the body as application/json' };
+  return null;
+}
+
 export function isAuthorized(req, authToken) {
   if (!authToken) return true; // no token configured — loopback bind + Host allowlist only
   const header = req.headers.authorization || '';

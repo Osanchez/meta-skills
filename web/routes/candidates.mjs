@@ -7,15 +7,19 @@ import { resolveWithin } from '../../lib/safe-path.mjs';
 import { pipelineSummary } from '../../lib/pipeline-summary.mjs';
 import { recordAudit } from '../../lib/audit.mjs';
 import { reRunGatesForCandidate } from '../../lib/gates.mjs';
-import { approvalState } from '../../lib/approval.mjs';
+import { approvalState, buildWaiver } from '../../lib/approval.mjs';
+import { LIBRARY_LAYOUT } from '../../lib/roots.mjs';
+import { skillDir, builtinSkillDir, packageFileBase, skillRelDir } from '../../lib/skill-locator.mjs';
+import { catalogRowErrors, isDomainName, placementOf, reviewHash } from '../../lib/library-rules.mjs';
 import { enrichRows, fixBrief, groupRows } from '../../lib/remediation.mjs';
 import { combinedScore, passes } from '../../lib/skill-score.mjs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { skillOwnership } from '../../lib/skill-ownership.mjs';
 import { frontmatterField, fmScalar } from './skills.mjs';
 import * as preAuthorModule from '../../lib/pre-author-gates.mjs';
 import { checkSkillName, skillNameRules } from '../../tooling/skill-name.mjs';
-import { resolveJob, describeRunner } from '../../lib/providers/registry.mjs';
+import { describeRunner } from '../../lib/providers/registry.mjs';
+import { resolveRunner } from '../../lib/providers/runner.mjs';
 import { reviseModeFor } from '../../lib/author.mjs';
 
 /** Candidate plus the revision fields a reviewer needs: what it extends, what it absorbs, how it is authored. */
@@ -26,10 +30,17 @@ export function withRevisionInfo(c) {
   return { ...c, reviseTarget: c.reviseTarget ?? null, absorbs: c.absorbs ?? [], mode };
 }
 
-/** The provider that runs a job, from the registry: its id and a display label. */
+/** The helper's limit for one run of the program on this Mac. */
+const LOCAL_RUN_TIMEOUT_MS = 600_000;
+
+/** What runs a job: its id and a display label. For the program on this Mac also its time limit, which
+ *  replaces the API one a caller put before it. */
 function runnerFor(job, config) {
-  const r = resolveJob(job, config);
-  return { provider: r.provider, providerLabel: describeRunner(r.provider, r.model).label, model: r.model };
+  const r = resolveRunner(job, config);
+  return {
+    provider: r.provider, providerLabel: describeRunner(r.provider, r.model).label, model: r.model,
+    ...(r.kind === 'local' ? { timeoutMs: LOCAL_RUN_TIMEOUT_MS } : {}),
+  };
 }
 
 /** A name a person typed is checked before anything is created — the same rule the library and the
@@ -37,6 +48,7 @@ function runnerFor(job, config) {
 function assertGoodSkillName(skillName) {
   const { ok, problems } = checkSkillName(skillName);
   if (!ok) throw new HttpError(400, `"${skillName}" is not a usable skill name: it ${problems.join('; it ')}. Rules: ${skillNameRules()}.`);
+  if (builtinSkillDir(skillName) && !skillDir(skillName)) throw new HttpError(409, `"${skillName}" is the name of one of the hub's own skills`);
 }
 
 /**
@@ -58,7 +70,10 @@ async function runPreAuthorForSessionGroup(group, sessions, skillName) {
  */
 function stagedSkillHeader(candidate) {
   const content = readText(join(stagingSkillDir(candidate.id, candidate.skillName), 'SKILL.md'), '');
-  const ownership = skillOwnership(relative(REPO_ROOT, join(SKILLS_DIR, candidate.skillName)), content);
+  // Null when a domain library has no such skill yet: then there is no history to read an owner from.
+  const relDir = skillRelDir(candidate.skillName);
+  const declared = frontmatterField(content, 'owner') || null;
+  const ownership = relDir ? skillOwnership(relDir, content) : { owner: declared, ownerSource: declared ? 'frontmatter' : 'unknown' };
   return {
     description: frontmatterField(content, 'description'),
     category: fmScalar(content, 'category'),
@@ -69,6 +84,13 @@ function stagedSkillHeader(candidate) {
 
 function notFoundIfMissing(candidate, id) {
   if (!candidate) throw new HttpError(404, `candidate not found: ${id}`);
+  return candidate;
+}
+
+/** A draft that may be edited now. Read it AFTER the last await before a write: it can be approved during one. */
+function editable(id) {
+  const candidate = notFoundIfMissing(getCandidate(id), id);
+  if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot edit a candidate in status "${candidate.status}"`);
   return candidate;
 }
 
@@ -406,8 +428,7 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     if (purpose.length < 20) {
       throw new HttpError(400, 'The purpose must say what the skill is for, in at least 20 characters.');
     }
-    const { existsSync } = await import('node:fs');
-    if (existsSync(join(SKILLS_DIR, skillName, 'SKILL.md'))) {
+    if (skillDir(skillName)) {
       throw new HttpError(409, `a skill named "${skillName}" already exists`);
     }
 
@@ -484,6 +505,8 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     // The approval standard travels WITH the candidate, so the button and the endpoint cannot
     // disagree about whether it may be approved, or about why not.
     const approval = approvalState(candidate);
+    const placement = placementOf(candidate);
+    const hash = reviewHash(candidate, placement); // before the first await, so it is about the same files
     // Rows enriched with what each check EXPECTS and what to do about a failure. Without this the
     // breakdown says a check failed and nothing else, which is not something a reviewer can act on.
     const rows = enrichRows(candidate.gateResult?.rows ?? []);
@@ -496,6 +519,10 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     const { getConfig } = await import('../../lib/config.mjs');
     sendJson(res, 200, {
       candidate: withRevisionInfo(candidate), approval, rows, groups, ungrouped,
+      // The folder and README row in a domain library; null in an ai-shared one.
+      placement,
+      // Sent back with an approval, to show it is about what this answer describes.
+      reviewHash: hash,
       // Whether Approve also opens the PR, so the button can say what it is about to do.
       opensPrOnApprove: getConfig().delivery?.openPrOnApprove === true,
       skill: stagedSkillHeader(candidate),
@@ -532,7 +559,7 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
   router.get('/api/candidates/:id/file', async (req, res, { params, query }) => {
     const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
     if (!query.path) throw new HttpError(400, 'missing required query param: path');
-    const base = query.which === 'live' ? join(SKILLS_DIR, candidate.skillName) : stagingSkillDir(candidate.id, candidate.skillName);
+    const base = query.which === 'live' ? packageFileBase(candidate.skillName, query.path) ?? join(SKILLS_DIR, candidate.skillName) : stagingSkillDir(candidate.id, candidate.skillName);
     // join() NORMALISES, so `join(base, '../../../../etc/passwd')` resolves cleanly out of the
     // package and the read succeeds. Containment must be checked explicitly.
     const abs = resolveWithin(base, query.path);
@@ -570,12 +597,9 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
    * could write an arbitrary path would be a browser-reachable write primitive aimed at the repo.
    */
   router.put('/api/candidates/:id/file', async (req, res, { params, query }) => {
-    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
-    if (candidate.status !== 'awaiting_review') {
-      throw new HttpError(409, `cannot edit a candidate in status "${candidate.status}"`);
-    }
-    if (!query.path) throw new HttpError(400, 'missing required query param: path');
     const body = await readJsonBody(req);
+    const candidate = editable(params.id);
+    if (!query.path) throw new HttpError(400, 'missing required query param: path');
     if (typeof body?.content !== 'string') throw new HttpError(400, 'body.content must be a string');
     try {
       const written = writeStagedFile(candidate.id, candidate.skillName, query.path, body.content);
@@ -620,9 +644,8 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
    * Stateless: the client sends the transcript back each turn. Costs a model call per turn.
    */
   router.post('/api/candidates/:id/chat', async (req, res, { params }) => {
-    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
-    if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot edit a candidate in status "${candidate.status}"`);
     const body = await readJsonBody(req);
+    const candidate = editable(params.id);
     const message = String(body?.message ?? '').trim();
     if (!message) throw new HttpError(400, 'message is required');
     const topic = `chat:${candidate.id}`;
@@ -654,6 +677,7 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
           const { snapshotStaged } = await import('../../lib/chat-undo.mjs');
           const { autofixableRows } = await import('../../lib/autofix.mjs');
           const before = new Set(listStagedTree(candidate.id, candidate.skillName).files);
+          editable(candidate.id); // from here to the last write nothing else can run
           undoId = snapshotStaged(candidate.id, candidate.skillName, turn.files.map((f) => f.path));
           for (const f of turn.files) writeStagedFile(candidate.id, candidate.skillName, f.path, f.content);
           written = turn.files.map((f) => ({ path: f.path, created: !before.has(f.path) }));
@@ -685,11 +709,10 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
 
   /** Undo one agent turn: restore every path it wrote to what it held before, then re-gate. */
   router.post('/api/candidates/:id/chat/undo', async (req, res, { params }) => {
-    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
-    if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot edit a candidate in status "${candidate.status}"`);
-    if (sseHub?.isRunning(`chat:${candidate.id}`)) throw new HttpError(409, 'wait for the agent to finish before undoing');
     const body = await readJsonBody(req);
     const { restoreSnapshot } = await import('../../lib/chat-undo.mjs');
+    const candidate = editable(params.id);
+    if (sseHub?.isRunning(`chat:${candidate.id}`)) throw new HttpError(409, 'wait for the agent to finish before undoing');
     let result;
     try {
       result = restoreSnapshot(candidate.id, candidate.skillName, body?.undoId);
@@ -704,9 +727,8 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
 
   /** Create an empty directory in the staged package. */
   router.post('/api/candidates/:id/dir', async (req, res, { params }) => {
-    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
-    if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot edit a candidate in status "${candidate.status}"`);
     const body = await readJsonBody(req);
+    const candidate = editable(params.id);
     try {
       const made = createStagedDir(candidate.id, candidate.skillName, String(body?.path || '').trim());
       recordAudit('candidate-dir-created', { candidateId: candidate.id, path: made.dir });
@@ -791,22 +813,88 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
     sendJson(res, 202, { started: true, topic });
   });
 
+  /**
+   * Set where a new skill goes in a domain library: `{ domain, catalogRow }`, either one alone too.
+   * `catalogRow: null` goes back to the default README row, and so does changing the domain, because
+   * the row links to the folder.
+   */
+  router.patch('/api/candidates/:id/placement', async (req, res, { params }) => {
+    const body = await readJsonBody(req);
+    const candidate = editable(params.id);
+    const placement = placementOf(candidate);
+    if (!placement) throw new HttpError(409, 'this library keeps every skill in one folder, so there is nothing to choose');
+    if (!placement.selectable) throw new HttpError(409, `"${candidate.skillName}" stays in the folder where it already is`);
+    const patch = {};
+    if (body?.domain !== undefined) {
+      if (!isDomainName(body.domain)) throw new HttpError(400, 'a domain name has lower-case letters, digits and hyphens only');
+      patch.domain = body.domain;
+      if (body.domain !== candidate.domain) patch.catalogRow = null;
+    }
+    if (body?.catalogRow !== undefined) {
+      const row = body.catalogRow;
+      if (row !== null) {
+        const domain = patch.domain ?? candidate.domain;
+        if (!domain) throw new HttpError(400, 'choose the domain before editing the README row');
+        const readme = readText(join(REPO_ROOT, 'README.md'), '');
+        const errors = catalogRowErrors(row, readme, { name: candidate.skillName, domain });
+        if (errors.length) throw new HttpError(400, errors.join('; '));
+      }
+      patch.catalogRow = row;
+    }
+    if (!Object.keys(patch).length) throw new HttpError(400, 'nothing to change: send domain or catalogRow');
+    const updated = updateCandidate(candidate.id, patch);
+    recordAudit('candidate-placement-set', { candidateId: candidate.id, ...patch });
+    sseHub?.publish('events', 'candidate-updated', { id: candidate.id, status: updated.status });
+    sendJson(res, 200, { candidate: withRevisionInfo(updated), placement: placementOf(updated), approval: approvalState(updated) });
+  });
+
+  /**
+   * `{ withoutAgentTest: true, reason }` waives the Tier 3 check, and only that one: it is accepted when
+   * nothing else is missing and no agent run failed. The reason is kept on the candidate and in the
+   * audit log, never in the commit or the PR.
+   *
+   * `reviewHash` is the one GET gave with the draft. Without it, or when the draft is another one by now,
+   * nobody has read what would be approved. A repeated delivery does not need it: that was approved.
+   */
   router.post('/api/candidates/:id/approve', async (req, res, { params }) => {
+    const body = await readJsonBody(req);
+    // Loaded before the candidate is read: from there to the end of the delivery nothing else can run,
+    // so two requests at once can not approve or deliver the same draft twice.
+    const { pushCandidateBranch, openPullRequest } = await import('../../lib/merge.mjs');
     const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
+    if (sseHub?.isRunning(`chat:${candidate.id}`) || sseHub?.isRunning(`authoring:${candidate.id}`)) {
+      throw new HttpError(409, 'the agent is working on this draft. Wait for it to finish, then read what it changed before approving.');
+    }
     // Enforced server-side. A greyed-out button is a hint; without this check a POST straight to
     // the endpoint would approve a skill that no agent has ever measured.
-    const approval = approvalState(candidate);
-    if (!approval.canApprove) {
-      sendJson(res, 409, { error: 'this candidate does not meet the approval standard', approval });
-      return;
+    // In a domain library an approved draft whose commit was never made is delivered again, as it is.
+    const isRetry = LIBRARY_LAYOUT === 'domain' && candidate.status === 'approved' && !candidate.delivery?.commitSha;
+    let approved = candidate;
+    if (!isRetry) {
+      const approval = approvalState(candidate);
+      if (body?.reviewHash !== reviewHash(candidate)) {
+        sendJson(res, 409, { error: 'The draft changed since you opened it. Read it again.', changed: true, approval });
+        return;
+      }
+      const wantsWaiver = body.withoutAgentTest === true;
+      const mayWaive = approval.checks.some((c) => c.waivable);
+      if (wantsWaiver ? !mayWaive : !approval.canApprove) {
+        const error = wantsWaiver && approval.canApprove
+          ? 'an agent test has run for this skill, so approve it without a waiver'
+          : 'this candidate does not meet the approval standard';
+        sendJson(res, 409, { error, approval });
+        return;
+      }
+      const { waiver, error } = wantsWaiver ? buildWaiver(body.reason) : {};
+      if (error) throw new HttpError(400, error);
+      approved = transition(candidate.id, 'approved', { ...(waiver ? { approval: waiver } : {}), ...(candidate.returnedToReview ? { returnedToReview: null } : {}) });
+      if (waiver) recordAudit('candidate-approved-without-agent-test', { candidateId: candidate.id, skillName: candidate.skillName, reason: waiver.reason });
     }
-    const approved = transition(candidate.id, 'approved');
 
     let branch = null;
     let branchError = null;
     let prUrl = null;
     let prError = null;
-    const { pushCandidateBranch, openPullRequest } = await import('../../lib/merge.mjs');
     try {
       const updated = await pushCandidateBranch(candidate.id, { candidate: approved });
       branch = updated.delivery ?? null;
@@ -824,8 +912,10 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
       }
     }
 
-    sseHub?.publish('events', 'candidate-updated', { id: candidate.id, status: approved.status });
-    sendJson(res, 200, { candidate: getCandidate(candidate.id), branch, branchError, prUrl, prError });
+    // Read again: a draft made from an outdated copy goes back to awaiting_review.
+    const after = getCandidate(candidate.id);
+    sseHub?.publish('events', 'candidate-updated', { id: candidate.id, status: after.status });
+    sendJson(res, 200, { candidate: after, branch, branchError, prUrl, prError });
   });
 
   router.post('/api/candidates/:id/pr', async (req, res, { params }) => {
@@ -850,11 +940,11 @@ export function registerCandidateRoutes(router, { sseHub, chatCompletion = null 
    * working as "Other" with that text as the note.
    */
   router.post('/api/candidates/:id/reject', async (req, res, { params }) => {
-    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
-    if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot reject a candidate in status "${candidate.status}"`);
     const body = await readJsonBody(req);
     const { buildRejection } = await import('../../lib/rejections.mjs');
     const { skillDescription } = await import('../../lib/library-eval.mjs');
+    const candidate = notFoundIfMissing(getCandidate(params.id), params.id);
+    if (candidate.status !== 'awaiting_review') throw new HttpError(409, `cannot reject a candidate in status "${candidate.status}"`);
     const staged = readText(join(stagingSkillDir(candidate.id, candidate.skillName), 'SKILL.md'), '');
     let rejection;
     try {

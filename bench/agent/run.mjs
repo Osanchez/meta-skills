@@ -9,7 +9,7 @@
  * stream-json, one event per line (system init, assistant, user tool_result, final result with
  * `ms_agent`), so transcriptFromStream / commandsFromSteps / skillCallsFromSteps / resultFromStream
  * read it unchanged. Exit code: 0 when the loop finished (even with is_error), 1 on an auth/no-key
- * failure, 2 on bad usage.
+ * failure or while the program on this Mac is selected, 2 on bad usage.
  *
  * The provider key lives only in THIS process. Tool processes get the sandbox's allowlisted env.
  */
@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { LOOP_VERSION, repoContextBlock, runLoop, skillsIndexBlock } from './loop.mjs';
 import { createTools } from './tools.mjs';
+import { BLOCKED_MESSAGES, resolveRunner } from '../../lib/providers/runner.mjs';
 
 /** One field from SKILL.md frontmatter; handles plain and `|` / `>` block scalars. */
 export function skillDescription(content = '') {
@@ -80,6 +81,9 @@ async function main(argv, env) {
   try { config = (await import('../../lib/config.mjs')).getConfig(); } catch {
     try { config = { evaluation: { sandbox: (await import('../../lib/config.mjs')).defaultSandboxMode(env) } }; } catch { /* run on defaults */ }
   }
+  // Once, here, before any model call: with the program on this Mac selected, nothing may reach an API.
+  const runner = resolveRunner('agent', config);
+  if (runner.kind === 'blocked') { process.stderr.write(`${BLOCKED_MESSAGES[runner.reason]}\n`); return 1; }
 
   const cwd = resolve(values.cwd);
   const addDirs = (values['add-dir'] ?? []).map((d) => resolve(d));

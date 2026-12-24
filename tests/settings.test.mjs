@@ -86,6 +86,12 @@ test('describeSettings reports every settable field with its help text', (t) => 
       // model id is a plain token (no spaces), and nothing here can start a run by itself.
       ...['agent', 'atlas', 'author', 'autofix', 'chat', 'judge', 'probes', 'summaries', 'tests']
         .flatMap((j) => ['effort', 'model', 'provider'].map((f) => `models.${j}.${f}`)),
+      // Writable over HTTP deliberately: whether jobs run in the program on this Mac, which one, and its
+      // model and effort per job. It starts nothing by itself, a model id must match the program's own
+      // pattern (never a flag or a path), and the helper checks every value again and caps runs per day.
+      'localRunner.enabled', 'localRunner.harness',
+      ...['claude', 'codex'].flatMap((h) => ['atlas', 'author', 'autofix', 'chat', 'judge', 'probes', 'summaries', 'tests']
+        .flatMap((j) => ['effort', 'model'].map((f) => `localRunner.models.${h}.${j}.${f}`))),
       // Writable over HTTP deliberately: the Tier-3 sandbox mode (basic | uid), recorded on every run.
       'evaluation.sandbox',
       'authoring.byHarness.api.effort', 'authoring.byHarness.api.model',

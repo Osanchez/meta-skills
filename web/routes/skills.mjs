@@ -9,7 +9,8 @@
 
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { SKILLS_DIR, AI_SHARED_DIR } from '../../lib/paths.mjs';
+import { AI_SHARED_DIR } from '../../lib/paths.mjs';
+import { listSkills, listBuiltins, skillDir, skillRelDir, evalDirFor, packageFileBase } from '../../lib/skill-locator.mjs';
 import { resolveWithin } from '../../lib/safe-path.mjs';
 import { skillOwnership, skillHistory, fileLastChanged } from '../../lib/skill-ownership.mjs';
 import { evaluateSkill, readTier3Result, TOKEN_CEILING, skillContentHash } from '../../lib/skill-eval.mjs';
@@ -36,6 +37,8 @@ import { listCandidates } from '../../lib/candidates.mjs';
 import { REPO_ROOT } from '../../lib/paths.mjs';
 import { readRegistry, checkSkill, updateSkill, ExternalSkillError } from '../../tooling/external-skills.mjs';
 import { extractFrontmatter } from '../../tooling/judge-skills.mjs';
+import { parseRequires, requiresText, parseCredits } from '../../tooling/skill-requires.mjs';
+import { isExcludedFromPackage } from '../../tooling/skill-package.mjs';
 import { declaredRepos } from '../../tooling/installs-lib.mjs';
 import { getConfig } from '../../lib/config.mjs';
 import { skillRecords } from '../../lib/skill-usage.mjs';
@@ -88,36 +91,41 @@ function healthSignals(name, content, evaluation) {
 /**
  * The frontmatter a reader searches and filters on: tags, and the repos the skill says it supports
  * (`metadata.skillport.repos` — empty means general). Same parser the Structure gate uses, so a tag
- * the gate counts is a tag the search finds.
+ * the gate counts is a tag the search finds. `requires` is what the skill declares it needs, with
+ * `text` as its display lines; `credits` is the outside work it came from or adapts.
  */
 export function skillTags(content) {
   const fm = extractFrontmatter(content) ?? {};
   const tags = fm.metadata?.skillport?.tags;
+  const requires = parseRequires(content);
   return {
     tags: Array.isArray(tags) ? tags.map(String) : [],
     repos: declaredRepos(content),
     license: typeof fm.license === 'string' ? fm.license : null,
+    requires: { ...requires, text: requiresText(requires) },
+    credits: parseCredits(content).credits,
   };
 }
 
 function listSkillNames() {
-  if (!existsSync(SKILLS_DIR)) return [];
-  return readdirSync(SKILLS_DIR, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && existsSync(join(SKILLS_DIR, e.name, 'SKILL.md')))
-    .map((e) => e.name)
-    .sort();
+  return listSkills().map((s) => s.name);
 }
 
-function readSkillMd(name) {
-  const p = join(SKILLS_DIR, name, 'SKILL.md');
-  return existsSync(p) ? readFileSync(p, 'utf8') : '';
+const readSkillMd = (dir) => readFileSync(join(dir, 'SKILL.md'), 'utf8');
+
+/** The hub's own starter skills that the library does not hold itself: installable, read-only, not scored. */
+function hubSkills(library) {
+  return listBuiltins().filter((s) => !library.some((l) => l.name === s.name)).map(({ name, dir }) => {
+    const content = readSkillMd(dir);
+    return { name, description: frontmatterField(content, 'description'), ...skillTags(content) };
+  });
 }
 
 /**
  * Where a skill came from: imported from GitHub (the external-skills lockfile), written by the
  * meta-skills pipeline (an approved or merged candidate for this name), or authored by hand.
- * Anything without a record of the first two is manual — including skills ported from other repos,
- * whose `createdBy` is passed through as detail rather than invented into a fourth kind.
+ * Without a record of the first two, a skill that credits outside work shows that credit. Anything
+ * else is manual, with its `createdBy` passed through as detail.
  */
 export function skillSource(name, content, registry, candidates) {
   const ext = registry[name];
@@ -129,7 +137,28 @@ export function skillSource(name, content, registry, candidates) {
   }
   const createdBy = fmScalar(content, 'createdBy');
   if (createdBy === 'meta-generator') return { kind: 'metaskill', label: 'Meta skill', detail: 'generated' };
+  const { credits } = parseCredits(content);
+  if (credits.length) {
+    return {
+      kind: 'credited',
+      label: credits.map((c) => `${c.author}, ${c.project}`).join('; '),
+      detail: credits.map((c) => `${c.licence}, ${c.url}`).join('; '),
+    };
+  }
   return { kind: 'manual', label: 'Manually authored', detail: createdBy && createdBy !== 'manual' ? createdBy.replace(/-/g, ' ') : null };
+}
+
+/**
+ * True while the live skill's newest approval waived the agent test and no agent run has compared it
+ * against working without it since — the same measurement approval asks for (lib/approval.mjs).
+ */
+export function notAgentTested(name, candidates, tier3) {
+  if (tier3 && tier3.liftMeasured !== false) return false;
+  const approvedAt = (c) => c.history?.findLast((h) => h.status === 'approved')?.at ?? c.approval?.at ?? c.createdAt ?? '';
+  const [newest] = candidates
+    .filter((c) => c.skillName === name && ['approved', 'merged'].includes(c.status))
+    .sort((a, b) => approvedAt(b).localeCompare(approvedAt(a)));
+  return newest?.approval?.withoutAgentTest === true;
 }
 
 // Upstream checks hit the GitHub API (60 requests/hour without a token), so a result is reused for
@@ -173,10 +202,20 @@ export function frontmatterField(content, key) {
   // 100+ chars. Caught by a screenshot, not a test — hence the test that now pins it.
   const m = fm.match(new RegExp(`^${key}:[ \\t]*([^\\n]*(?:\\n[ \\t]+[^\\n]*)*)`, 'm'));
   if (!m) return null;
+  const block = /^[|>]/.test(m[1]);
   const value = m[1].replace(/^[|>][+-]?[ \t]*/, '');
   // Fold to one line: this field is shown as a subtitle, and YAML folded/literal blocks are a
   // formatting choice in the file, not content.
-  return value.split('\n').map((l) => l.trim()).join(' ').trim() || null;
+  const line = value.split('\n').map((l) => l.trim()).join(' ').trim();
+  return (block ? line : unquote(line)) || null;
+}
+
+/** A YAML scalar without the quotes around it. Quotes inside a block or plain scalar are text and stay. */
+function unquote(value) {
+  const double = value.match(/^"((?:[^"\\]|\\.)*)"$/);
+  if (double) return double[1].replace(/\\(["\\])/g, '$1');
+  const single = value.match(/^'((?:[^']|'')*)'$/);
+  return single ? single[1].replaceAll("''", "'") : value;
 }
 
 /**
@@ -188,9 +227,7 @@ export function frontmatterField(content, key) {
  * `lastChanged: null` — the client renders nothing rather than an invented author.
  */
 function fileTree(absDir, base, lastChanged = {}) {
-  const entries = readdirSync(absDir, { withFileTypes: true })
-    .filter((e) => !e.name.startsWith('.'))
-    .sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1));
+  const entries = readdirSync(absDir, { withFileTypes: true }).filter((e) => !e.name.startsWith('.'));
 
   return entries.map((e) => {
     const abs = join(absDir, e.name);
@@ -200,7 +237,21 @@ function fileTree(absDir, base, lastChanged = {}) {
     // keyed the way git reports paths, which is `/` everywhere.
     const key = rel.split(sep).join('/');
     return { type: 'file', name: e.name, path: rel, lastChanged: lastChanged[key] ?? null };
-  });
+  }).sort(byTypeThenName);
+}
+
+const byTypeThenName = (a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1);
+
+/**
+ * The tree the file route can serve: the package, plus the evals when they are kept outside it. Those
+ * have no git history to show.
+ */
+function skillTree(dir, lastChanged) {
+  const tree = fileTree(dir, dir, lastChanged);
+  const evals = evalDirFor(dir);
+  if (evals === dir) return tree;
+  const kept = existsSync(evals) ? fileTree(evals, evals).filter((n) => isExcludedFromPackage(n.path)) : [];
+  return [...tree.filter((n) => !isExcludedFromPackage(n.path)), ...kept].sort(byTypeThenName);
 }
 
 /**
@@ -246,11 +297,12 @@ function nearestNeighbours() {
  */
 function tier3For(name, dir) {
   let opts = {};
+  const evals = evalDirFor(dir);
   try {
-    const { specs } = discoverSkillTestsFor(dir);
+    const { specs } = discoverSkillTestsFor(evals);
     const liftSpec = specs.find((sp) => sp.kind !== 'probe');
     if (liftSpec) {
-      const cal = calibrationStatus(specs, dir).results.find((c) => c.test === liftSpec.name);
+      const cal = calibrationStatus(specs, evals).results.find((c) => c.test === liftSpec.name);
       opts = { currentTestSha: specHash(liftSpec), currentlyCalibrated: cal ? cal.calibrated : null };
     }
   } catch { /* an unreadable test leaves the question unasked (null), never answered "fresh" */ }
@@ -330,8 +382,8 @@ const GATES_TTL_MS = 30_000;
 async function allGates() {
   if (gatesCache.byName && Date.now() - gatesCache.at < GATES_TTL_MS) return gatesCache.byName;
   const byName = new Map();
-  for (const n of listSkillNames()) {
-    try { byName.set(n, await runGates(join(SKILLS_DIR, n), n)); } catch { /* unreadable => absent */ }
+  for (const { name: n, dir } of listSkills()) {
+    try { byName.set(n, await runGates(dir, n)); } catch { /* unreadable => absent */ }
   }
   gatesCache = { at: Date.now(), byName };
   return byName;
@@ -342,16 +394,17 @@ async function allGates() {
  *  copy before, and one instance was already wrong ("33 of 35"). */
 async function corpusStats() {
   const gates = await allGates();
+  const library = listSkills();
   let structureFull = 0; let withTest = 0; let measured = 0;
-  for (const n of listSkillNames()) {
+  for (const { name: n, dir } of library) {
     const g = gates.get(n);
     if (g?.structureScore === 100) structureFull += 1;
     const testsGate = (g?.rows ?? []).find((r) => r.id === 'tests');
     if (testsGate?.pass === true) withTest += 1;
-    const t3 = tier3For(n, join(SKILLS_DIR, n));
+    const t3 = tier3For(n, dir);
     if (t3 && t3.liftMeasured !== false) measured += 1;
   }
-  return { total: listSkillNames().length, structureFull, withTest, measured };
+  return { total: library.length, structureFull, withTest, measured };
 }
 
 /**
@@ -370,7 +423,8 @@ export async function lifecycleSignals(names, candidates, { now = new Date(), co
   const windowDays = cfg?.clustering?.heal?.windowDays ?? 30;
   const cutoff = new Date(now).getTime() - windowDays * 86400000;
   const recent = real.filter((s) => new Date(s.finalizedAt).getTime() >= cutoff);
-  const bodies = Object.fromEntries(names.map((n) => [n, readSkillMd(n)]));
+  const dirs = new Map(listSkills().map((s) => [s.name, s.dir]));
+  const bodies = Object.fromEntries(names.map((n) => [n, dirs.has(n) ? readSkillMd(dirs.get(n)) : '']));
 
   const corrected = {}; // skill -> Set(sessionId)
   const noTurnData = {};
@@ -425,23 +479,31 @@ export function registerSkillRoutes(router) {
     const observed = await skillUsageSummary().catch(() => null);
     const registry = readRegistry();
     const candidates = listCandidates();
-    const names = listSkillNames();
-    const signals = await lifecycleSignals(names, candidates).catch(() => ({}));
-    const skills = names.map((name) => {
-      const content = readSkillMd(name);
-      const relDir = relative(REPO_ROOT, join(SKILLS_DIR, name));
+    const library = listSkills();
+    const signals = await lifecycleSignals(library.map((s) => s.name), candidates).catch(() => ({}));
+    const skills = library.map(({ name, dir, domain, clash }) => {
+      const content = readSkillMd(dir);
+      const relDir = skillRelDir(name);
+      let tier3 = null;
+      let score = null;
+      try {
+        tier3 = tier3For(name, dir);
+        score = combinedScore(gatesByName.get(name), tier3);
+      } catch { /* unreadable results or gates: no score */ }
       // `tests` feeds the rubric's `tested` criterion — without it the criterion scores 0 for every
       // skill, including ones that ship a calibrated test. See the note in gates.mjs.
-      const evaluation = evaluateSkill(name, content, { tests: discoverSkillTestsFor(join(SKILLS_DIR, name)) });
+      const evaluation = evaluateSkill(name, content, { tests: discoverSkillTestsFor(evalDirFor(dir)) });
       const ownership = skillOwnership(relDir, content);
       return {
         name,
+        domain,
+        clash,
         description: frontmatterField(content, 'description'),
         health: healthSignals(name, content, evaluation),
         // The LIVE combined score, same as the detail page and the dashboard. `health.structureScore`
         // beside it comes from the cached skill-scores.json snapshot and is structure ONLY — the
         // list showed that as the headline, so it disagreed with every other view.
-        score: (() => { try { return combinedScore(gatesByName.get(name), tier3For(name, join(SKILLS_DIR, name))); } catch { return null; } })(),
+        score,
         revision: ownership.commitCount,
         owner: ownership.owner,
         lastModifiedAt: ownership.lastModifiedAt,
@@ -454,6 +516,7 @@ export function registerSkillRoutes(router) {
         usage: observed ? (observed.bySkill[name] ?? { sessions: 0, lastUsedAt: null }) : null,
         external: Object.hasOwn(registry, name) ? { repo: registry[name].source.repo, commit: registry[name].commit } : null,
         source: skillSource(name, content, registry, candidates),
+        notAgentTested: notAgentTested(name, candidates, tier3),
         contributors: ownership.contributors ?? [],
         // Derived and advisory; null when sessions cannot be read. Nothing here changes a skill.
         lifecycle: signals[name]?.lifecycle ?? null,
@@ -462,7 +525,7 @@ export function registerSkillRoutes(router) {
         ...skillTags(content),
       };
     });
-    sendJson(res, 200, { skills, observedSessions: observed?.observedSessions ?? null });
+    sendJson(res, 200, { skills, hubSkills: hubSkills(library), observedSessions: observed?.observedSessions ?? null });
   });
 
   /**
@@ -473,16 +536,19 @@ export function registerSkillRoutes(router) {
   router.get('/api/skills/meta', async (req, res) => {
     const registry = readRegistry();
     const candidates = listCandidates();
-    const skills = listSkillNames().map((name) => {
-      const content = readSkillMd(name);
-      const ownership = skillOwnership(relative(REPO_ROOT, join(SKILLS_DIR, name)), content);
+    const skills = listSkills().map(({ name, dir, domain, clash }) => {
+      const content = readSkillMd(dir);
+      const ownership = skillOwnership(skillRelDir(name), content);
       return {
         name,
+        domain,
+        clash,
         description: frontmatterField(content, 'description'),
         category: fmScalar(content, 'category') ?? (Object.hasOwn(registry, name) ? 'external' : null),
         owner: ownership.owner,
         contributors: ownership.contributors ?? [],
         source: skillSource(name, content, registry, candidates),
+        notAgentTested: notAgentTested(name, candidates, readTier3Result(name)),
         ...skillTags(content),
       };
     });
@@ -508,8 +574,8 @@ export function registerSkillRoutes(router) {
   router.get('/api/skills/:name/contract/reality', async (req, res, { params }) => {
     // Same allowlist the detail route uses: a name that is not a real skill never reaches a path.
     if (!listSkillNames().includes(params.name)) throw new HttpError(404, `no such skill: ${params.name}`);
-    const dir = join(SKILLS_DIR, params.name);
-    const r = contractReality(await loadFinalizedSessions(), dir, params.name);
+    const evals = evalDirFor(skillDir(params.name));
+    const r = contractReality(await loadFinalizedSessions(), evals, params.name);
     sendJson(res, 200, r);
   });
 
@@ -559,7 +625,7 @@ export function registerSkillRoutes(router) {
   /**
    * Check, and with `save: true` append, a case to the skill's eval-contract.md. Nothing is written
    * unless the whole contract still parses and every case calibrates — a half-finished draft cannot
-   * weaken the ruler. eval-contract.md is the eval instrument, not shipped skill content.
+   * weaken the ruler. A skill with no contract yet gets one from the starter template. eval-contract.md is the eval instrument, not shipped skill content.
    */
   router.post('/api/skills/:name/contract/case', async (req, res, { params }) => {
     if (!listSkillNames().includes(params.name)) throw new HttpError(404, `no such skill: ${params.name}`);
@@ -603,19 +669,26 @@ export function registerSkillRoutes(router) {
   });
 
   router.get('/api/skills/:name', async (req, res, { params }) => {
-    if (!listSkillNames().includes(params.name)) throw new HttpError(404, `no such skill: ${params.name}`);
-    const dir = join(SKILLS_DIR, params.name);
-    const content = readSkillMd(params.name);
-    const relDir = relative(REPO_ROOT, dir);
-    const evaluation = evaluateSkill(params.name, content, { tests: discoverSkillTestsFor(dir) });
+    const skill = listSkills().find((s) => s.name === params.name);
+    if (!skill) throw new HttpError(404, `no such skill: ${params.name}`);
+    const { dir, domain, clash } = skill;
+    const evals = evalDirFor(dir);
+    const content = readSkillMd(dir);
+    const relDir = skillRelDir(params.name);
+    const evaluation = evaluateSkill(params.name, content, { tests: discoverSkillTestsFor(evals) });
+    const candidates = listCandidates();
+    const tier3 = tier3For(params.name, dir);
     sendJson(res, 200, {
       name: params.name,
+      domain,
+      clash,
       description: frontmatterField(content, 'description'),
       category: fmScalar(content, 'category') ?? (Object.hasOwn(readRegistry(), params.name) ? 'external' : null),
       lastReviewed: fmScalar(content, 'lastReviewed'),
-      source: skillSource(params.name, content, readRegistry(), listCandidates()),
+      source: skillSource(params.name, content, readRegistry(), candidates),
+      notAgentTested: notAgentTested(params.name, candidates, tier3),
       ...skillTags(content),
-      tree: fileTree(dir, dir, fileLastChanged(relDir)),
+      tree: skillTree(dir, fileLastChanged(relDir)),
       // An imported skill has no git history of its own here, so its owner is the upstream repo's.
       ownership: (() => {
         const o = skillOwnership(relDir, content);
@@ -655,12 +728,12 @@ export function registerSkillRoutes(router) {
       // paths it names, and the scripts it runs (from its own body, via the shell-aware extractor).
       // See lib/skill-touch.mjs. Concrete tool/file evidence, not keyword guessing.
       touch: (() => {
-        const { specs } = discoverSkillTestsFor(dir);
+        const { specs } = discoverSkillTestsFor(evals);
         return skillTouch({ content, specs });  // repoRoots resolved live inside skillTouch
       })(),
       history: skillHistory(relDir),
       // The behavioral A/B — null until one has been run for this skill. Reported, never faked.
-      tier3: tier3For(params.name, dir),
+      tier3,
       // Lift measured with the contract as the ruler (bench/run-contract-lift.mjs). Null until one has run.
       contractLift: (() => { try { return readContractResult(params.name, { skillSha: skillContentHash(dir) }); } catch { return null; } })(),
       // Whether this skill's TESTS can tell a known-good answer from a known-bad one. Free and
@@ -668,12 +741,12 @@ export function registerSkillRoutes(router) {
       // than being something you have to remember to run. null = the skill has no tests at all,
       // which is a different state from "has tests that are uncalibrated" — collapsing the two
       // would let an unmeasured skill read as a checked one.
-      calibration: calibrationSummary(params.name, dir),
+      calibration: calibrationSummary(params.name, evals),
       // The process eval (eval-contract.md). The effectiveness validation is `calibration` above.
-      contract: contractSummary(dir),
+      contract: contractSummary(evals),
       // ONE number across every gate, weighted toward evidence. Advisory for an installed skill —
       // reported honestly, never used to retro-fail what already ships.
-      score: combinedScore(await runGates(dir, params.name), tier3For(params.name, dir)),
+      score: combinedScore(await runGates(dir, params.name), tier3),
       // Who this skill sits closest to in description space. Advisory, approximate, not a score.
       nearest: nearestNeighbours()[params.name] ?? [],
       // OBSERVED usage: Skill tool calls and `openskills read` commands in captured sessions —
@@ -746,8 +819,8 @@ export function registerSkillRoutes(router) {
   });
 
   /**
-   * Apply a reviewed proposal and calibrate it in the same response. Writes ONLY under
-   * `.ai-shared/skills/<name>/tests/` — tests are the eval instrument, not shipped skill content
+   * Apply a reviewed proposal and calibrate it in the same response. Writes ONLY under the skill's
+   * `tests/` (in a domain library, in the private support folder) — tests are the eval instrument, not shipped skill content
    * (generate-skills excludes tests/ from the installed package), so the live-viewer-is-read-only
    * invariant over the skill's CONTENT stands untouched; the lib refuses every non-tests/ path.
    */
@@ -771,7 +844,7 @@ export function registerSkillRoutes(router) {
 
     // Containment is enforced here, not by join(): join normalises, so `../../../etc/passwd`
     // would resolve cleanly out of the skill directory and be served.
-    const abs = resolveWithin(join(SKILLS_DIR, params.name), query.path);
+    const abs = resolveWithin(packageFileBase(params.name, query.path), query.path);
     if (!abs) throw new HttpError(400, `path escapes the skill package: ${query.path}`);
     if (!existsSync(abs) || !statSync(abs).isFile()) throw new HttpError(404, `file not found: ${query.path}`);
 
